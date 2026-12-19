@@ -62,9 +62,8 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
   {
     key: 'missions',
     label: 'Missions',
-    href: '/coming-soon?module=missions',
+    href: '/missions',
     icon: Target,
-    roadmapEpic: 'EPIC-02',
   },
   {
     key: 'library',
@@ -76,9 +75,8 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
   {
     key: 'planner',
     label: 'Planner',
-    href: '/coming-soon?module=planner',
+    href: '/planner',
     icon: Calendar,
-    roadmapEpic: 'EPIC-02',
   },
   {
     key: 'buddy',
@@ -107,7 +105,7 @@ const MOBILE_TABS: readonly NavItem[] = [
   {
     key: 'missions',
     label: 'Missions',
-    href: '/coming-soon?module=missions',
+    href: '/missions',
     icon: Target,
   },
   {
@@ -144,7 +142,13 @@ export function AppShell({
       ? 'home'
       : pathname === '/settings'
         ? 'settings'
-        : undefined);
+        : pathname === '/missions' ||
+            pathname.startsWith('/missions/') ||
+            pathname.startsWith('/sessions/')
+          ? 'missions'
+          : pathname === '/planner'
+            ? 'planner'
+            : undefined);
 
   const resolvedName =
     displayName && displayName.trim().length > 0

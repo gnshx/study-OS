@@ -4,7 +4,10 @@ import type { GoalType, GoalVisibility } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  Calendar,
+  Clock,
   Lock,
+  Play,
   Plus,
   ShieldCheck,
   Target,
@@ -12,7 +15,12 @@ import {
   Users,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useId, useState, type FormEvent } from 'react';
+import {
+  FocusStateBadge,
+  MissionStatusBadge,
+} from '@/components/missions/status-badges';
 import { AppShell } from '@/components/shell/app-shell';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import {
@@ -28,6 +36,18 @@ import {
   buttonVariants,
 } from '@/components/ui';
 import { ApiError } from '@/lib/api-client';
+import {
+  FOCUS_QUERY_KEYS,
+  createFocusSession,
+  formatDurationSummary,
+  listSessions,
+} from '@/lib/focus';
+import {
+  MISSIONS_QUERY_KEYS,
+  computeProgressPercent,
+  formatShortDate,
+  listMissions,
+} from '@/lib/missions';
 import {
   GOAL_TYPE_LABELS,
   GOAL_VISIBILITY_LABELS,
@@ -48,7 +68,31 @@ const GOAL_TYPE_OPTIONS: ReadonlyArray<GoalType> = [
   'other',
 ];
 
+function formatSessionDateTime(iso: string, timezone?: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return '';
+  }
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(timezone ? { timeZone: timezone } : {}),
+    }).format(parsed);
+  } catch {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(parsed);
+  }
+}
+
 export function HomeClient() {
+  const router = useRouter();
   const queryClient = useQueryClient();
 
   const titleId = useId();
@@ -70,6 +114,20 @@ export function HomeClient() {
     retry: false,
   });
 
+  const missionsQuery = useQuery({
+    queryKey: MISSIONS_QUERY_KEYS.list,
+    queryFn: ({ signal }) => listMissions(signal),
+    enabled: meQuery.isSuccess,
+    retry: false,
+  });
+
+  const sessionsQuery = useQuery({
+    queryKey: FOCUS_QUERY_KEYS.list,
+    queryFn: ({ signal }) => listSessions(signal),
+    enabled: meQuery.isSuccess,
+    retry: false,
+  });
+
   const [goalType, setGoalType] = useState<GoalType>('coursework');
   const [goalTitle, setGoalTitle] = useState('');
   const [goalIntent, setGoalIntent] = useState('');
@@ -79,12 +137,47 @@ export function HomeClient() {
   const [addingGoal, setAddingGoal] = useState(false);
   const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
 
+  const [startingSoloFocus, setStartingSoloFocus] = useState(false);
+  const [focusLaunchError, setFocusLaunchError] = useState<string | null>(null);
+
   const isUnauthorized =
     meQuery.error instanceof ApiError && meQuery.error.status === 401;
 
   const topicLabelById = new Map<string, string>();
   for (const topic of topicsQuery.data?.data ?? []) {
     topicLabelById.set(topic.id, topic.label);
+  }
+
+  const timezone = meQuery.data?.profile.timezone;
+  const activeMissions = (missionsQuery.data?.data ?? [])
+    .filter((mission) => mission.status === 'active' || mission.status === 'draft')
+    .slice(0, 4);
+  const upcomingOrRecentSessions = [...(sessionsQuery.data?.data ?? [])]
+    .sort((a, b) => Date.parse(b.plannedStartAt) - Date.parse(a.plannedStartAt))
+    .slice(0, 4);
+
+  async function handleQuickSoloFocus(): Promise<void> {
+    setFocusLaunchError(null);
+    setStartingSoloFocus(true);
+    try {
+      const session = await createFocusSession({
+        scope: 'personal',
+        spaceId: null,
+        missionId: null,
+        title: 'Solo focus session',
+        goal: '',
+        durationSeconds: 1500,
+      });
+      await queryClient.invalidateQueries({ queryKey: FOCUS_QUERY_KEYS.list });
+      router.push(`/focus/${session.id}`);
+    } catch (error) {
+      setFocusLaunchError(
+        error instanceof ApiError
+          ? error.message
+          : 'Could not start a solo focus session right now.',
+      );
+      setStartingSoloFocus(false);
+    }
   }
 
   async function handleAddGoal(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -198,6 +291,13 @@ export function HomeClient() {
             <ScopePill scope="personal" />
           </div>
 
+          {focusLaunchError && (
+            <ErrorPanel
+              title="Could not start focus session"
+              message={focusLaunchError}
+            />
+          )}
+
           <div className="grid gap-5 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader>
@@ -214,36 +314,48 @@ export function HomeClient() {
                 </div>
                 <CardTitle className="mt-2 text-[20px] leading-[28px]">
                   {meQuery.data.user.onboardingComplete
-                    ? 'Prepare your goals for upcoming Missions'
+                    ? 'Start a calm focus session or open a mission'
                     : 'Complete your profile setup'}
                 </CardTitle>
                 <CardDescription className="text-[14px] leading-[22px]">
                   {meQuery.data.user.onboardingComplete
-                    ? 'The Missions catalog and server-timed FocusOS workspace arrive in EPIC-02. You can add personal study goals below today so they are ready to organize into Learning Missions.'
+                    ? 'Launch a distraction-free 25-minute solo FocusOS session calibrated to the server clock, or organize your milestones in Missions and Planner.'
                     : 'Add your preferred study style, topics, and timezone. All optional fields can be skipped and privacy remains private by default.'}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-wrap items-center gap-3">
                 {meQuery.data.user.onboardingComplete ? (
                   <>
-                    <Link
-                      href="/coming-soon?module=missions"
-                      className={buttonVariants({
-                        variant: 'primary',
-                        size: 'md',
-                      })}
+                    <Button
+                      variant="primary"
+                      size="md"
+                      loading={startingSoloFocus}
+                      onClick={() => {
+                        void handleQuickSoloFocus();
+                      }}
                     >
-                      <span>Explore upcoming Missions module</span>
-                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                    </Link>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>Start 25-min solo focus</span>
+                    </Button>
                     <Link
-                      href="/settings"
+                      href="/missions"
                       className={buttonVariants({
                         variant: 'secondary',
                         size: 'md',
                       })}
                     >
-                      Review privacy settings
+                      <Target className="h-4 w-4" aria-hidden="true" />
+                      <span>Open Missions</span>
+                    </Link>
+                    <Link
+                      href="/planner"
+                      className={buttonVariants({
+                        variant: 'tertiary',
+                        size: 'md',
+                      })}
+                    >
+                      <Calendar className="h-4 w-4" aria-hidden="true" />
+                      <span>Planner</span>
                     </Link>
                   </>
                 ) : (
@@ -258,15 +370,17 @@ export function HomeClient() {
                       <span>Complete onboarding</span>
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </Link>
-                    <Link
-                      href="/settings"
-                      className={buttonVariants({
-                        variant: 'secondary',
-                        size: 'md',
-                      })}
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      loading={startingSoloFocus}
+                      onClick={() => {
+                        void handleQuickSoloFocus();
+                      }}
                     >
-                      Open Settings
-                    </Link>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>Start 25-min solo focus</span>
+                    </Button>
                   </>
                 )}
               </CardContent>
@@ -329,6 +443,236 @@ export function HomeClient() {
                 )}
               </CardContent>
             </Card>
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section
+              aria-labelledby="home-missions-heading"
+              className="space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="home-missions-heading"
+                  className="text-[20px] leading-[28px] font-semibold tracking-tight text-ink"
+                >
+                  Active missions
+                </h2>
+                <Link
+                  href="/missions"
+                  className="inline-flex items-center gap-1 text-[13px] leading-[18px] font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <span>View all</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {missionsQuery.isPending && (
+                <div className="h-32 animate-pulse rounded-[var(--radius-card)] bg-panel-alt" />
+              )}
+
+              {missionsQuery.isError && (
+                <ErrorPanel
+                  title="Could not load missions"
+                  message="Unable to load your active missions right now."
+                  onRetry={() => {
+                    void missionsQuery.refetch();
+                  }}
+                />
+              )}
+
+              {missionsQuery.isSuccess && activeMissions.length === 0 && (
+                <EmptyState
+                  icon={<Target className="h-5 w-5" />}
+                  title="No active missions"
+                  description="Create a Learning Mission to group milestones, required tasks, and focus sessions."
+                  action={
+                    <Link
+                      href="/missions"
+                      className={buttonVariants({
+                        variant: 'secondary',
+                        size: 'sm',
+                      })}
+                    >
+                      Create mission
+                    </Link>
+                  }
+                />
+              )}
+
+              {missionsQuery.isSuccess && activeMissions.length > 0 && (
+                <ul className="space-y-3">
+                  {activeMissions.map((mission) => {
+                    const percent = computeProgressPercent(
+                      mission.completedRequiredTasks,
+                      mission.totalRequiredTasks,
+                    );
+                    return (
+                      <li key={mission.id}>
+                        <Card>
+                          <div className="p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <ScopePill scope={mission.scope} />
+                                <MissionStatusBadge status={mission.status} />
+                              </div>
+                              <span className="text-[12px] leading-[16px] text-ink-muted">
+                                {formatShortDate(mission.dueAt, timezone)}
+                              </span>
+                            </div>
+                            <h3 className="mt-2.5 text-[16px] leading-[24px] font-semibold text-ink">
+                              <Link
+                                href={`/missions/${mission.id}`}
+                                className="hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                              >
+                                {mission.title}
+                              </Link>
+                            </h3>
+                            <div className="mt-3 space-y-1.5">
+                              <div className="flex items-center justify-between text-[12px] leading-[16px] text-ink-muted tabular-nums">
+                                <span>
+                                  {mission.totalRequiredTasks === 0
+                                    ? 'No required tasks yet'
+                                    : `${mission.completedRequiredTasks} / ${mission.totalRequiredTasks} required done`}
+                                </span>
+                                {mission.totalRequiredTasks > 0 && (
+                                  <span className="font-medium text-ink">
+                                    {percent}%
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-label={`Progress for ${mission.title}`}
+                                aria-valuemin={0}
+                                aria-valuemax={Math.max(
+                                  1,
+                                  mission.totalRequiredTasks,
+                                )}
+                                aria-valuenow={mission.completedRequiredTasks}
+                                className="h-1.5 w-full overflow-hidden rounded-full bg-panel-alt"
+                              >
+                                <div
+                                  className="h-full rounded-full bg-accent transition-[width] duration-[var(--duration-normal)] motion-reduce:transition-none"
+                                  style={{ width: `${percent}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </Card>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <section
+              aria-labelledby="home-sessions-heading"
+              className="space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="home-sessions-heading"
+                  className="text-[20px] leading-[28px] font-semibold tracking-tight text-ink"
+                >
+                  Focus sessions
+                </h2>
+                <Link
+                  href="/planner"
+                  className="inline-flex items-center gap-1 text-[13px] leading-[18px] font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <span>Open planner</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {sessionsQuery.isPending && (
+                <div className="h-32 animate-pulse rounded-[var(--radius-card)] bg-panel-alt" />
+              )}
+
+              {sessionsQuery.isError && (
+                <ErrorPanel
+                  title="Could not load sessions"
+                  message="Unable to load your focus sessions right now."
+                  onRetry={() => {
+                    void sessionsQuery.refetch();
+                  }}
+                />
+              )}
+
+              {sessionsQuery.isSuccess &&
+                upcomingOrRecentSessions.length === 0 && (
+                  <EmptyState
+                    icon={<Clock className="h-5 w-5" />}
+                    title="No focus sessions yet"
+                    description="Start a 25-minute solo block above or schedule one in Planner."
+                    action={
+                      <Link
+                        href="/planner"
+                        className={buttonVariants({
+                          variant: 'secondary',
+                          size: 'sm',
+                        })}
+                      >
+                        Schedule in Planner
+                      </Link>
+                    }
+                  />
+                )}
+
+              {sessionsQuery.isSuccess &&
+                upcomingOrRecentSessions.length > 0 && (
+                  <ul className="space-y-3">
+                    {upcomingOrRecentSessions.map((session) => {
+                      const href =
+                        session.state === 'completed'
+                          ? `/sessions/${session.id}/recap`
+                          : `/focus/${session.id}`;
+                      return (
+                        <li key={session.id}>
+                          <Card>
+                            <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <FocusStateBadge state={session.state} />
+                                  <span className="text-[12px] leading-[16px] text-ink-muted tabular-nums">
+                                    {formatDurationSummary(
+                                      session.durationSeconds,
+                                    )}
+                                  </span>
+                                </div>
+                                <h3 className="mt-2 truncate text-[15px] leading-[22px] font-semibold text-ink">
+                                  <Link
+                                    href={href}
+                                    className="hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                                  >
+                                    {session.title}
+                                  </Link>
+                                </h3>
+                                <p className="mt-0.5 text-[12px] leading-[16px] text-ink-muted">
+                                  {formatSessionDateTime(
+                                    session.plannedStartAt,
+                                    timezone,
+                                  )}
+                                </p>
+                              </div>
+                              <Link
+                                href={href}
+                                className={buttonVariants({
+                                  variant: 'secondary',
+                                  size: 'sm',
+                                })}
+                              >
+                                {session.state === 'completed' ? 'Recap' : 'Open'}
+                              </Link>
+                            </div>
+                          </Card>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+            </section>
           </div>
 
           <section aria-labelledby="goals-heading" className="space-y-4">

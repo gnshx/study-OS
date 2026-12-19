@@ -26,9 +26,19 @@ import {
   type RedisHealthChecker,
 } from './config/tokens.js';
 import { DatabaseService } from './database/database.service.js';
+import { FocusController } from './focus/focus.controller.js';
+import { FocusService } from './focus/focus.service.js';
 import { HealthController } from './health/health.controller.js';
 import { MeController } from './me/me.controller.js';
 import { MeService } from './me/me.service.js';
+import {
+  MilestonesController,
+  MissionsController,
+  TasksController,
+} from './missions/missions.controller.js';
+import { MissionsService } from './missions/missions.service.js';
+import { PlannerController } from './planner/planner.controller.js';
+import { PlannerService } from './planner/planner.service.js';
 import { TopicsController } from './topics/topics.controller.js';
 
 export interface AppModuleOptions {
@@ -128,7 +138,17 @@ export class AppModule {
 
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, TopicsController, MeController],
+      controllers: [
+        HealthController,
+        AuthController,
+        TopicsController,
+        MeController,
+        MissionsController,
+        MilestonesController,
+        TasksController,
+        PlannerController,
+        FocusController,
+      ],
       providers: [
         { provide: API_ENV, useValue: options.env },
         { provide: API_LOGGER, useValue: logger },
@@ -137,6 +157,9 @@ export class AppModule {
         authVerifierProvider,
         AuthService,
         MeService,
+        MissionsService,
+        FocusService,
+        PlannerService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },
