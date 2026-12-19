@@ -116,7 +116,7 @@ export type FocusSessionAction = z.infer<typeof FocusSessionActionSchema>;
 export const FocusReflectionSchema = z
   .object({
     selfReport: FocusCompletionSelfReportSchema,
-    reflectionPrivate: z.string().trim().max(4000).nullable(),
+    reflectionPrivate: z.string().trim().max(2000).nullable(),
   })
   .strict()
   .openapi('FocusReflection');

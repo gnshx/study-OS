@@ -16,8 +16,14 @@ const SENSITIVE_KEYS_NORMALIZED = new Set([
   'token',
   'secret',
   'password',
+  'email',
   'signedurl',
   'presignedurl',
+  'uploadurl',
+  'readurl',
+  'internalservicetoken',
+  'csrftoken',
+  'identitytoken',
   'bodytext',
   'rawprompt',
   'prompt',
@@ -28,7 +34,8 @@ const SENSITIVE_KEYS_NORMALIZED = new Set([
 ]);
 
 const URL_IN_TEXT_REGEX = /https?:\/\/[^\s"'<>]+/gi;
-const AMZ_SIGNATURE_PARAM_REGEX = /(?:^|[?&])x-amz-signature=/i;
+const SENSITIVE_QUERY_PARAM_REGEX =
+  /(?:^|[?&])[^=&#]*(?:signature|token|key|secret|credential)[^=&#]*=/i;
 const MAX_REDACTION_DEPTH = 12;
 
 export interface LogEntry {
@@ -68,7 +75,7 @@ export function sanitizeString(value: string): string {
     const queryAndHash = match.slice(queryIndex);
     const hashIndex = queryAndHash.indexOf('#');
     const query = hashIndex === -1 ? queryAndHash : queryAndHash.slice(0, hashIndex);
-    if (AMZ_SIGNATURE_PARAM_REGEX.test(query)) {
+    if (SENSITIVE_QUERY_PARAM_REGEX.test(query)) {
       return match.slice(0, queryIndex);
     }
     return match;

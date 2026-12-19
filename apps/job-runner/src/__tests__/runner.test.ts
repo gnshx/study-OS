@@ -11,6 +11,7 @@ import {
   computeBackoffMs,
   extendJobLease,
   finishJobWithFence,
+  reapExpiredFinalAttemptJobs,
 } from '../lease.js';
 import {
   claimUnpublishedOutboxBatch,
@@ -76,7 +77,7 @@ describe('job lease and fencing helpers', () => {
     expect(params).toEqual(['worker-1', 60]);
   });
 
-  it('extendJobLease enforces id + worker_id + attempt + running fence', async () => {
+  it('extendJobLease enforces id + worker_id + attempt + running + unexpired lease fence', async () => {
     const { client, query } = createMockClient({ rowCount: 0 });
     const extended = await extendJobLease(client, 'job-1', 'worker-stale', 1, 60);
     expect(extended).toBe(false);
@@ -85,6 +86,7 @@ describe('job lease and fencing helpers', () => {
     expect(sql).toContain('worker_id = $2');
     expect(sql).toContain('attempt = $3');
     expect(sql).toContain("state = 'running'");
+    expect(sql).toContain('lease_until > now()');
     expect(params).toEqual(['job-1', 'worker-stale', 1, 60]);
   });
 
@@ -109,6 +111,7 @@ describe('job lease and fencing helpers', () => {
     const [retrySql, retryParams] = retry.query.mock.calls[0] as [string, unknown[]];
     expect(retrySql).toContain("state = 'queued'");
     expect(retrySql).toContain("state = 'running'");
+    expect(retrySql).toContain('attempt < max_attempts');
     expect(retryParams).toEqual(['job-1', 'worker-2', 2, 'JOB_FAILED']);
 
     const failed = createMockClient({ rowCount: 0 });
@@ -121,10 +124,27 @@ describe('job lease and fencing helpers', () => {
     const [, failedParams] = failed.query.mock.calls[0] as [string, unknown[]];
     expect(failedParams).toEqual(['job-1', 'worker-2', 2, 'AI_WORKER_TIMEOUT']);
   });
+
+  it('reapExpiredFinalAttemptJobs marks expired final-attempt jobs failed and releases reserved usage_ledger', async () => {
+    const { client, query } = createMockClient({
+      rows: [{ id: 'job-expired-1' }],
+      rowCount: 1,
+    });
+    await expect(reapExpiredFinalAttemptJobs(client, 25)).resolves.toEqual(['job-expired-1']);
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('attempt >= max_attempts');
+    expect(sql).toContain('lease_until < now()');
+    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain("UPDATE usage_ledger");
+    expect(sql).toContain("status = 'released'");
+    expect(params).toEqual([25]);
+
+    await expect(reapExpiredFinalAttemptJobs(client, 0)).rejects.toThrow(RangeError);
+  });
 });
 
 describe('outbox helpers', () => {
-  it('claims unpublished rows with FOR UPDATE SKIP LOCKED', async () => {
+  it('claims unpublished, non-dead-lettered, due rows with FOR UPDATE SKIP LOCKED and claim lease', async () => {
     const row = {
       id: '00000000-0000-4000-8000-000000000020',
       type: 'resource.uploaded',
@@ -136,16 +156,22 @@ describe('outbox helpers', () => {
       created_at: new Date(),
       published_at: null,
       attempts: 0,
+      max_attempts: 5,
+      next_attempt_at: new Date(),
+      dead_lettered_at: null,
+      last_error_code: null,
     };
     const { client, query } = createMockClient({ rows: [row], rowCount: 1 });
 
-    const batch = await claimUnpublishedOutboxBatch(client, 25);
+    const batch = await claimUnpublishedOutboxBatch(client, 25, 45);
     expect(batch).toEqual([row]);
     const [sql, params] = query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('WHERE published_at IS NULL');
-    expect(sql).toContain('ORDER BY created_at ASC');
+    expect(sql).toContain('dead_lettered_at IS NULL');
+    expect(sql).toContain('attempts < max_attempts');
+    expect(sql).toContain('next_attempt_at <= now()');
     expect(sql).toContain('FOR UPDATE SKIP LOCKED');
-    expect(params).toEqual([25]);
+    expect(params).toEqual([25, 45]);
   });
 
   it('marks batches published and short-circuits empty arrays', async () => {
@@ -162,12 +188,16 @@ describe('outbox helpers', () => {
     expect(params).toEqual([['id-1', 'id-2']]);
   });
 
-  it('records outbox attempt failure', async () => {
+  it('records outbox attempt failure with sanitized error code, backoff, and DLQ transition', async () => {
     const { client, query } = createMockClient({ rowCount: 1 });
-    await expect(recordOutboxAttemptFailure(client, 'id-1')).resolves.toBe(true);
+    await expect(
+      recordOutboxAttemptFailure(client, 'id-1', 'redis down: secret!', 2500),
+    ).resolves.toBe(true);
     const [sql, params] = query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('attempts = attempts + 1');
-    expect(params).toEqual(['id-1']);
+    expect(sql).toContain('WHEN attempts + 1 >= max_attempts THEN now()');
+    expect(sql).toContain('last_error_code = $2');
+    expect(params).toEqual(['id-1', 'OUTBOX_ENQUEUE_FAILED', 2500]);
   });
 });
 
@@ -183,9 +213,10 @@ describe('AiWorkerClient', () => {
     );
 
     const client = new AiWorkerClient({
-      baseUrl: 'http://127.0.0.1:8000/',
+      baseUrl: 'http://127.0.0.1:8000/?foo=bar#frag',
       internalServiceToken: SECRET_TOKEN,
       timeoutMs: 2500,
+      nodeEnv: 'development',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
@@ -194,10 +225,49 @@ describe('AiWorkerClient', () => {
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('http://127.0.0.1:8000/internal/v1/embed');
+    expect(init.redirect).toBe('error');
     expect((init.headers as Record<string, string>)[INTERNAL_SERVICE_TOKEN_HEADER]).toBe(
       SECRET_TOKEN,
     );
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('requires https in staging/production and rejects embedded credentials', () => {
+    expect(
+      () =>
+        new AiWorkerClient({
+          baseUrl: 'http://ai-worker.internal:8090',
+          internalServiceToken: SECRET_TOKEN,
+          nodeEnv: 'production',
+        }),
+    ).toThrow(/https/);
+
+    expect(
+      () =>
+        new AiWorkerClient({
+          baseUrl: 'https://user:pass@ai-worker.internal:8090',
+          internalServiceToken: SECRET_TOKEN,
+          nodeEnv: 'production',
+        }),
+    ).toThrow(/credentials/);
+
+    const prodClient = new AiWorkerClient({
+      baseUrl: 'https://ai-worker.internal/prefix/?token=drop#hash',
+      internalServiceToken: SECRET_TOKEN,
+      nodeEnv: 'production',
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            service: 'studyos-ai-worker',
+            embeddingModelId: 'det-hash-384',
+            embeddingDim: 384,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ) as unknown as typeof fetch,
+    });
+    expect(prodClient).toBeInstanceOf(AiWorkerClient);
   });
 
   it('omits internal token on /healthz', async () => {

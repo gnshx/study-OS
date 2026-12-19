@@ -83,6 +83,7 @@ export const EXTEND_JOB_LEASE_SQL = `
     AND worker_id = $2
     AND attempt = $3
     AND state = 'running'
+    AND lease_until > now()
 `;
 
 export const FINISH_JOB_SUCCEEDED_SQL = `
@@ -109,6 +110,43 @@ export const FINISH_JOB_RETRY_SQL = `
     AND worker_id = $2
     AND attempt = $3
     AND state = 'running'
+    AND attempt < max_attempts
+`;
+
+export const REAP_EXPIRED_FINAL_ATTEMPT_JOBS_SQL = `
+  WITH expired AS (
+    SELECT id
+    FROM jobs
+    WHERE state = 'running'
+      AND lease_until IS NOT NULL
+      AND lease_until < now()
+      AND attempt >= max_attempts
+    ORDER BY lease_until ASC
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+  ),
+  reaped_jobs AS (
+    UPDATE jobs AS j
+    SET state = 'failed',
+        worker_id = NULL,
+        lease_until = NULL,
+        error_code = 'LEASE_EXPIRED_MAX_ATTEMPTS',
+        finished_at = now(),
+        updated_at = now()
+    FROM expired
+    WHERE j.id = expired.id
+    RETURNING j.id
+  ),
+  released_ledger AS (
+    UPDATE usage_ledger AS u
+    SET status = 'released',
+        actual_units = 0,
+        updated_at = now()
+    FROM reaped_jobs
+    WHERE u.job_id = reaped_jobs.id
+      AND u.status = 'reserved'
+  )
+  SELECT id FROM reaped_jobs
 `;
 
 export const FINISH_JOB_FAILED_SQL = `
@@ -200,4 +238,17 @@ export async function finishJobWithFence(
 
   const result = await client.query(FINISH_JOB_FAILED_SQL, [jobId, workerId, attempt, safeCode]);
   return (result.rowCount ?? 0) === 1;
+}
+
+export const MAX_REAP_BATCH_SIZE = 500;
+
+export async function reapExpiredFinalAttemptJobs(
+  client: Queryable,
+  limit = 50,
+): Promise<string[]> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_REAP_BATCH_SIZE) {
+    throw new RangeError(`Reap batch limit must be an integer between 1 and ${MAX_REAP_BATCH_SIZE}`);
+  }
+  const result = await client.query<{ id: string }>(REAP_EXPIRED_FINAL_ATTEMPT_JOBS_SQL, [limit]);
+  return result.rows.map((row) => row.id);
 }

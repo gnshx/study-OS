@@ -7,7 +7,7 @@ export const NotebookCreateSchema = z
   .object({
     scope: ScopeSchema,
     spaceId: UuidSchema.nullable().default(null),
-    title: z.string().trim().min(1).max(200),
+    title: z.string().trim().min(1).max(160),
   })
   .strict()
   .refine((data) => (data.scope === 'personal' ? data.spaceId === null : data.spaceId !== null), {
@@ -89,7 +89,7 @@ export type GroundedAnswer = z.infer<typeof GroundedAnswerSchema>;
 
 export const BuddyMemoryItemSchema = z
   .object({
-    key: z.string().trim().min(1).max(100),
+    key: z.string().trim().min(1).max(120),
     valueJson: z.record(z.string(), z.unknown()),
     sourceRef: z.string().max(255).nullable(),
     consentVersion: z.string().trim().min(1).max(64),

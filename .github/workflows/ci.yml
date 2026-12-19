@@ -17,24 +17,35 @@ jobs:
   secret-scan:
     name: Secret Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Scan tracked files for accidental secrets
         run: |
           set -euo pipefail
           # Construct regexes dynamically so this workflow file never triggers itself.
           PATTERN="AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"
-          if git grep -n -E "$PATTERN" -- . ':!*.env.example' ':!StudyOS-Blueprint.zip' ':!.github/workflows/ci.yml'; then
+          set +e
+          git grep -n -E "$PATTERN" -- . ':!*.env.example' ':!StudyOS-Blueprint.zip' ':!.github/workflows/ci.yml'
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
             echo "::error::Potential secret detected in repository."
             exit 1
+          elif [ "$status" -ne 1 ]; then
+            echo "::error::Secret scan failed with git grep exit code ${status}."
+            exit "$status"
           fi
           echo "No accidental secrets detected."
 
   node:
     name: Node, Postgres, Contracts & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     services:
       postgres:
@@ -66,7 +77,7 @@ jobs:
       DATABASE_URL: postgres://studyos:studyos_ci_password@127.0.0.1:5432/studyos
       REDIS_URL: redis://127.0.0.1:6379
       AUTH_MODE: dev_fixture
-      AUTH_DEV_FIXTURE_SECRET: ci-only-dev-fixture-secret-not-for-prod
+      DEV_FIXTURE_AUTH_SECRET: ci-only-dev-fixture-secret-not-for-prod
       INTERNAL_SERVICE_TOKEN: ci-only-internal-service-token-not-for-prod
       EMBEDDING_MODEL_ID: det-hash-384-v1
       EMBEDDING_DIM: "384"
@@ -74,6 +85,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -114,14 +127,17 @@ jobs:
         run: pnpm test
 
       - name: Build workspace
-        run: pnpm build
+        run: env -u NODE_ENV pnpm build
 
   ai-worker:
     name: AI Worker (Python 3.12)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup uv with Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -132,5 +148,5 @@ jobs:
       - name: Install dependencies and run pytest
         working-directory: services/ai-worker
         run: |
-          uv sync --frozen || uv sync
+          uv sync --frozen
           uv run pytest

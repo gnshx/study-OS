@@ -25,6 +25,12 @@ describe('createLogger', () => {
         Password: 'pw_1',
         signedUrl: 'https://s3.local/file.pdf?X-Amz-Signature=sig123',
         presignedUrl: 'https://s3.local/upload.pdf?X-Amz-Signature=sig456',
+        uploadUrl: 'https://s3.local/upload.pdf?token=secret',
+        readUrl: 'https://s3.local/read.pdf?token=secret',
+        email: 'learner@example.edu',
+        internalServiceToken: 'internal-secret',
+        csrfToken: 'csrf-secret',
+        identityToken: 'id-token-secret',
         body_text: 'private dm message',
         bodyText: 'another private message',
         rawPrompt: 'system prompt leak',
@@ -56,6 +62,12 @@ describe('createLogger', () => {
       'Password',
       'signedUrl',
       'presignedUrl',
+      'uploadUrl',
+      'readUrl',
+      'email',
+      'internalServiceToken',
+      'csrfToken',
+      'identityToken',
       'body_text',
       'bodyText',
       'rawPrompt',
@@ -82,6 +94,16 @@ describe('createLogger', () => {
 
     const nonSigned = 'Docs at https://example.com/guide?page=2';
     expect(sanitizeString(nonSigned)).toBe(nonSigned);
+
+    for (const urlWithSecret of [
+      'https://example.com/cb?access_token=tok123',
+      'https://example.com/api?api_key=key123',
+      'https://example.com/hook?clientSecret=sec123',
+      'https://s3.example.com/file.pdf?X-Amz-Credential=AKIA/2026',
+    ]) {
+      const stripped = urlWithSecret.slice(0, urlWithSecret.indexOf('?'));
+      expect(sanitizeString(`Failed: ${urlWithSecret}`)).toBe(`Failed: ${stripped}`);
+    }
 
     const lines: string[] = [];
     const logger = createLogger('worker', {

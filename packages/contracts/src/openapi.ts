@@ -38,6 +38,7 @@ import {
   DiscoverQuerySchema,
 } from './connection.js';
 import {
+  FocusCompletionSelfReportSchema,
   FocusReflectionSchema,
   FocusSessionActionSchema,
   FocusSessionCreateSchema,
@@ -70,6 +71,7 @@ import { AppealCreateSchema, ModerationActionSchema, ReportCreateSchema } from '
 import {
   InviteCreateSchema,
   JoinRequestActionSchema,
+  MemberRoleSchema,
   SpaceCreateSchema,
   SpaceSchema,
 } from './space.js';
@@ -86,6 +88,94 @@ const PlannerQueryObjectSchema = z.object({
   to: IsoDateTimeSchema,
   timezone: z.string().trim().min(1).max(64),
 });
+
+const DevTokenRequestOpenApiSchema = z
+  .object({
+    email: z.string().trim().email().max(254),
+    displayName: z.string().trim().min(1).max(80).optional(),
+  })
+  .strict();
+
+const TopicOpenApiSchema = z
+  .object({
+    id: UuidSchema,
+    slug: z.string().min(1),
+    label: z.string().min(1),
+    discipline: z.string().min(1),
+    parentId: UuidSchema.nullable(),
+  })
+  .strict();
+
+const FocusParticipantViewOpenApiSchema = z
+  .object({
+    sessionId: UuidSchema,
+    userId: UuidSchema,
+    completionState: z.enum(['joined', 'left', 'reflected']),
+    selfReport: FocusCompletionSelfReportSchema.nullable(),
+    reflectionPrivate: z.string().trim().max(2000).nullable(),
+    joinedAt: IsoDateTimeSchema,
+    leftAt: IsoDateTimeSchema.nullable(),
+    updatedAt: IsoDateTimeSchema,
+  })
+  .strict();
+
+const SpaceJoinBodyOpenApiSchema = z
+  .object({
+    token: z.string().trim().min(1).max(256).optional(),
+  })
+  .strict();
+
+const SpaceJoinResponseOpenApiSchema = z.union([
+  z
+    .object({
+      joined: z.literal(true),
+      alreadyMember: z.boolean(),
+      status: z.literal('active'),
+      role: MemberRoleSchema,
+    })
+    .strict(),
+  z
+    .object({
+      joined: z.literal(false),
+      pendingRequest: z.literal(true),
+      joinRequest: z
+        .object({
+          id: UuidSchema,
+          spaceId: UuidSchema,
+          status: z.string().min(1),
+          createdAt: IsoDateTimeSchema,
+        })
+        .strict(),
+    })
+    .strict(),
+]);
+
+const SpaceTransferBodyOpenApiSchema = z
+  .object({
+    newOwnerUserId: UuidSchema,
+  })
+  .strict();
+
+const AppealViewOpenApiSchema = z
+  .object({
+    id: UuidSchema,
+    requesterId: UuidSchema,
+    actionId: UuidSchema,
+    explanation: z.string().min(1).max(2000),
+    state: z.enum(['pending', 'reviewed']),
+    resolution: z.string().nullable(),
+    reviewerId: UuidSchema.nullable(),
+    createdAt: IsoDateTimeSchema,
+    updatedAt: IsoDateTimeSchema,
+  })
+  .strict();
+
+const TelemetryEventBodyOpenApiSchema = z
+  .object({
+    eventType: z.string().trim().min(1).max(100),
+    dimensions: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 
 export interface OpenApiDocument {
   openapi: string;
@@ -187,7 +277,7 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
   // Health
   registry.registerPath({
     method: 'get',
-    path: '/health',
+    path: '/api/v1/health',
     tags: ['System'],
     summary: 'Service health check',
     responses: {
@@ -205,6 +295,30 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
   // Auth & Profile
   registry.registerPath({
     method: 'post',
+    path: '/api/v1/auth/dev-token',
+    tags: ['Auth'],
+    summary: 'Issue a development-only identity token (disabled in staging/production)',
+    request: {
+      body: { content: { 'application/json': { schema: DevTokenRequestOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Development identity token issued',
+        content: {
+          'application/json': {
+            schema: z.object({
+              identityToken: z.string().min(1),
+              expiresInSeconds: z.number().int().positive(),
+            }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
     path: '/api/v1/auth/bootstrap',
     tags: ['Auth'],
     summary: 'Bootstrap internal user account with adult attestation and terms acceptance',
@@ -215,6 +329,36 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
       200: {
         description: 'Account bootstrapped',
         content: { 'application/json': { schema: AuthBootstrapResponseSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/auth/logout',
+    tags: ['Auth'],
+    summary: 'Clear authentication cookies and end local session',
+    responses: {
+      200: {
+        description: 'Logged out',
+        content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/topics',
+    tags: ['Discovery'],
+    summary: 'List curated study topics',
+    responses: {
+      200: {
+        description: 'Topics list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(TopicOpenApiSchema) }) },
+        },
       },
       ...ErrorResponses,
     },
@@ -269,6 +413,22 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
   });
 
   registry.registerPath({
+    method: 'get',
+    path: '/api/v1/me/data-requests',
+    tags: ['Privacy'],
+    summary: 'List authenticated user export and deletion requests',
+    responses: {
+      200: {
+        description: 'User data requests',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(DataRequestSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
     method: 'post',
     path: '/api/v1/me/data-requests',
     tags: ['Privacy'],
@@ -281,6 +441,25 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
       202: {
         description: 'Data request queued',
         content: { 'application/json': { schema: DataRequestSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/me/data-requests/{id}/export',
+    tags: ['Privacy'],
+    summary: 'Download authorized export bundle for an export request',
+    request: {
+      params: IdParamSchema,
+    },
+    responses: {
+      200: {
+        description: 'Authorized data export bundle',
+        content: {
+          'application/json': { schema: z.record(z.string(), z.unknown()) },
+        },
       },
       ...ErrorResponses,
     },
@@ -434,6 +613,90 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
             }),
           },
         },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/join',
+    tags: ['Spaces'],
+    summary: 'Join an open space, redeem an invite token, or submit a join request',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: SpaceJoinBodyOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Joined space or pending join request created',
+        content: { 'application/json': { schema: SpaceJoinResponseOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/leave',
+    tags: ['Spaces'],
+    summary: 'Leave a study space',
+    request: {
+      params: IdParamSchema,
+    },
+    responses: {
+      200: {
+        description: 'Left space',
+        content: {
+          'application/json': {
+            schema: z.object({ left: z.literal(true), spaceId: UuidSchema }).strict(),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/transfer',
+    tags: ['Spaces'],
+    summary: 'Transfer space ownership to another active member',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: SpaceTransferBodyOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Ownership transferred',
+        content: {
+          'application/json': {
+            schema: z
+              .object({
+                space: SpaceSchema,
+                previousOwnerId: UuidSchema,
+                newOwnerId: UuidSchema,
+              })
+              .strict(),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/close',
+    tags: ['Spaces'],
+    summary: 'Close a study space',
+    request: {
+      params: IdParamSchema,
+    },
+    responses: {
+      200: {
+        description: 'Space closed',
+        content: { 'application/json': { schema: SpaceSchema } },
       },
       ...ErrorResponses,
     },
@@ -673,6 +936,40 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
   });
 
   registry.registerPath({
+    method: 'post',
+    path: '/api/v1/sessions/{id}/join',
+    tags: ['Focus'],
+    summary: 'Join a focus session',
+    request: {
+      params: IdParamSchema,
+    },
+    responses: {
+      200: {
+        description: 'Participant record updated',
+        content: { 'application/json': { schema: FocusParticipantViewOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/sessions/{id}/leave',
+    tags: ['Focus'],
+    summary: 'Leave a focus session',
+    request: {
+      params: IdParamSchema,
+    },
+    responses: {
+      200: {
+        description: 'Participant record updated',
+        content: { 'application/json': { schema: FocusParticipantViewOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
     method: 'put',
     path: '/api/v1/sessions/{id}/reflection',
     tags: ['Focus'],
@@ -685,7 +982,7 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
     responses: {
       200: {
         description: 'Reflection saved',
-        content: { 'application/json': { schema: FocusReflectionSchema } },
+        content: { 'application/json': { schema: FocusParticipantViewOpenApiSchema } },
       },
       ...ErrorResponses,
     },
@@ -865,6 +1162,22 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
   });
 
   registry.registerPath({
+    method: 'get',
+    path: '/api/v1/appeals/mine',
+    tags: ['Safety'],
+    summary: 'List authenticated user appeals',
+    responses: {
+      200: {
+        description: 'User appeals list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(AppealViewOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
     method: 'post',
     path: '/api/v1/appeals',
     tags: ['Safety'],
@@ -876,6 +1189,25 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
       201: {
         description: 'Appeal submitted',
         content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/telemetry/events',
+    tags: ['Telemetry'],
+    summary: 'Record allow-listed pseudonymous telemetry event',
+    request: {
+      body: { content: { 'application/json': { schema: TelemetryEventBodyOpenApiSchema } } },
+    },
+    responses: {
+      202: {
+        description: 'Telemetry event processed',
+        content: {
+          'application/json': { schema: z.object({ accepted: z.boolean() }).strict() },
+        },
       },
       ...ErrorResponses,
     },

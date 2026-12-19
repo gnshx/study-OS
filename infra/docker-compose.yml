@@ -1,6 +1,9 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-studyos}
       POSTGRES_USER: ${POSTGRES_USER:-studyos}
@@ -10,7 +13,7 @@ services:
     volumes:
       - studyos_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-studyos} -d ${POSTGRES_DB:-studyos}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,13 +22,34 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    environment:
+      # Optional in local dev; set REDIS_PASSWORD for authenticated Redis in shared/non-local envs.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --appendonly yes
+        fi
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - studyos_redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+          else
+            redis-cli ping | grep -q PONG
+          fi
       interval: 5s
       timeout: 3s
       retries: 10
@@ -37,16 +61,18 @@ services:
     image: rustfs/rustfs:latest
     security_opt:
       - "no-new-privileges:true"
+    pids_limit: 256
     environment:
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: "0.0.0.0:9000"
       RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
-      RUSTFS_CONSOLE_ENABLE: "true"
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-studyos_minio_dev}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-studyos_minio_dev_secret}
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-studyos_s3_dev}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-studyos_s3_dev_secret}
     ports:
       - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
+      # Enable only when opting into RUSTFS_CONSOLE_ENABLE="true" locally:
+      # - "127.0.0.1:9001:9001"
     volumes:
       - studyos_s3data:/data
     healthcheck:

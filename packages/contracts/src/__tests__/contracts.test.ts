@@ -3,14 +3,17 @@ import {
   AiMessageCreateSchema,
   AiThreadCreateSchema,
   AvailabilityWindowSchema,
+  BuddyMemoryItemSchema,
   buildOpenApiDocument,
   computeRemainingSeconds,
   createPaginatedResponseSchema,
   ErrorEnvelopeSchema,
+  FocusReflectionSchema,
   FocusSessionCreateSchema,
   GroundedAnswerSchema,
   MAX_AI_MESSAGE_CHARS,
   MAX_PDF_BYTES,
+  NotebookCreateSchema,
   PaginationQuerySchema,
   PublicProfileProjectionSchema,
   ResourceLinkCreateSchema,
@@ -140,6 +143,8 @@ describe('library and AI contracts', () => {
       'data:text/html,<script>alert(1)</script>',
       'file:///etc/passwd',
       'ftp://example.com/file.pdf',
+      'https://user:pass@example.com/file.pdf',
+      'https://token@example.com/file.pdf',
     ]) {
       expect(() =>
         ResourceLinkCreateSchema.parse({
@@ -150,6 +155,57 @@ describe('library and AI contracts', () => {
         }),
       ).toThrow(/http or https/);
     }
+  });
+
+  it('aligns notebook title, focus reflection, and buddy memory key caps with DB and API', () => {
+    expect(
+      NotebookCreateSchema.parse({
+        scope: 'personal',
+        spaceId: null,
+        title: 't'.repeat(160),
+      }).title,
+    ).toHaveLength(160);
+    expect(() =>
+      NotebookCreateSchema.parse({
+        scope: 'personal',
+        spaceId: null,
+        title: 't'.repeat(161),
+      }),
+    ).toThrow();
+
+    expect(
+      FocusReflectionSchema.parse({
+        selfReport: 'completed_goal',
+        reflectionPrivate: 'r'.repeat(2000),
+      }).reflectionPrivate,
+    ).toHaveLength(2000);
+    expect(() =>
+      FocusReflectionSchema.parse({
+        selfReport: 'completed_goal',
+        reflectionPrivate: 'r'.repeat(2001),
+      }),
+    ).toThrow();
+
+    expect(
+      BuddyMemoryItemSchema.parse({
+        key: 'k'.repeat(120),
+        valueJson: { goal: 'focus' },
+        sourceRef: null,
+        consentVersion: 'v1',
+        updatedAt: '2026-12-19T09:00:00Z',
+        expiresAt: null,
+      }).key,
+    ).toHaveLength(120);
+    expect(() =>
+      BuddyMemoryItemSchema.parse({
+        key: 'k'.repeat(121),
+        valueJson: { goal: 'focus' },
+        sourceRef: null,
+        consentVersion: 'v1',
+        updatedAt: '2026-12-19T09:00:00Z',
+        expiresAt: null,
+      }),
+    ).toThrow();
   });
 
   it('enforces PDF upload MIME and 20MB limit', () => {
@@ -344,13 +400,27 @@ describe('OpenAPI generation', () => {
     const doc = buildOpenApiDocument();
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info.title).toBe('StudyOS API');
-    expect(doc.paths?.['/health']).toBeDefined();
+    expect(doc.paths?.['/health']).toBeUndefined();
+    expect(doc.paths?.['/api/v1/health']).toBeDefined();
+    expect(doc.paths?.['/api/v1/auth/dev-token']).toBeDefined();
     expect(doc.paths?.['/api/v1/auth/bootstrap']).toBeDefined();
+    expect(doc.paths?.['/api/v1/auth/logout']).toBeDefined();
+    expect(doc.paths?.['/api/v1/topics']).toBeDefined();
     expect(doc.paths?.['/api/v1/missions']).toBeDefined();
     expect(doc.paths?.['/api/v1/sessions']).toBeDefined();
+    expect(doc.paths?.['/api/v1/sessions/{id}/join']).toBeDefined();
+    expect(doc.paths?.['/api/v1/sessions/{id}/leave']).toBeDefined();
+    expect(doc.paths?.['/api/v1/spaces/{id}/join']).toBeDefined();
+    expect(doc.paths?.['/api/v1/spaces/{id}/leave']).toBeDefined();
+    expect(doc.paths?.['/api/v1/spaces/{id}/transfer']).toBeDefined();
+    expect(doc.paths?.['/api/v1/spaces/{id}/close']).toBeDefined();
     expect(doc.paths?.['/api/v1/resources/links']).toBeDefined();
     expect(doc.paths?.['/api/v1/threads/{id}/messages']).toBeDefined();
     expect(doc.paths?.['/api/v1/reports']).toBeDefined();
+    expect(doc.paths?.['/api/v1/appeals/mine']).toBeDefined();
+    expect(doc.paths?.['/api/v1/me/data-requests']).toBeDefined();
+    expect(doc.paths?.['/api/v1/me/data-requests/{id}/export']).toBeDefined();
+    expect(doc.paths?.['/api/v1/telemetry/events']).toBeDefined();
     expect(doc.components?.schemas?.ErrorEnvelope).toBeDefined();
     expect(doc.components?.schemas?.FocusSession).toBeDefined();
     expect(doc.components?.schemas?.GroundedAnswer).toBeDefined();

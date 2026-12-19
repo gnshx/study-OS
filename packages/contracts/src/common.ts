@@ -24,12 +24,15 @@ export const HttpUrlSchema = z
     (value) => {
       try {
         const parsed = new URL(value);
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return false;
+        }
+        return parsed.username === '' && parsed.password === '';
       } catch {
         return false;
       }
     },
-    { message: 'URL must use http or https scheme' },
+    { message: 'URL must use http or https scheme without embedded credentials' },
   )
   .openapi({ format: 'uri', example: 'https://example.edu/notes/lecture-1' });
 export type HttpUrl = z.infer<typeof HttpUrlSchema>;

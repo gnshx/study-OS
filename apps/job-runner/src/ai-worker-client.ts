@@ -107,14 +107,25 @@ export interface AiWorkerClientOptions {
   internalServiceToken: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  nodeEnv?: string;
 }
 
-function normalizeBaseUrl(rawUrl: string): string {
+function isStrictNodeEnv(nodeEnv: string | undefined): boolean {
+  return nodeEnv === 'production' || nodeEnv === 'staging';
+}
+
+function normalizeBaseUrl(rawUrl: string, nodeEnv: string | undefined): string {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('AiWorkerClient baseUrl must use http or https protocol');
   }
-  return rawUrl.replace(/\/+$/, '');
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('AiWorkerClient baseUrl must not include embedded credentials');
+  }
+  if (isStrictNodeEnv(nodeEnv) && parsed.protocol !== 'https:') {
+    throw new Error('AiWorkerClient baseUrl must use https protocol in staging and production');
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
 }
 
 async function extractSafeWorkerErrorCode(response: Response): Promise<string> {
@@ -149,7 +160,7 @@ export class AiWorkerClient {
   private readonly fetchImpl: typeof fetch;
 
   public constructor(options: AiWorkerClientOptions) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    this.baseUrl = normalizeBaseUrl(options.baseUrl, options.nodeEnv ?? process.env.NODE_ENV);
     if (typeof options.internalServiceToken !== 'string' || options.internalServiceToken.trim().length === 0) {
       throw new Error('AiWorkerClient internalServiceToken is required');
     }
@@ -210,6 +221,7 @@ export class AiWorkerClient {
         method,
         headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {

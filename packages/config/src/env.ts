@@ -125,9 +125,17 @@ function enforceServiceSecurityInvariants(
   }
 }
 
+const internalServiceTokenSchema = z
+  .string()
+  .min(1)
+  .refine((value) => value === value.trim(), {
+    message: 'INTERNAL_SERVICE_TOKEN must not contain leading or trailing whitespace',
+  })
+  .optional();
+
 export const ApiEnvSchema = z
   .object({
-    NODE_ENV: NodeEnvSchema.default('development'),
+    NODE_ENV: NodeEnvSchema.default('production'),
     PORT: portSchema.default(4000),
     HOST: z.string().trim().min(1).default('0.0.0.0'),
     LOG_LEVEL: LogLevelSchema.default('info'),
@@ -142,7 +150,7 @@ export const ApiEnvSchema = z
     S3_FORCE_PATH_STYLE: booleanStringSchema.default(true),
     S3_PRESIGN_TTL_SECONDS: z.coerce.number().int().min(10).max(300).default(60),
     CORS_ORIGIN: corsOriginSchema,
-    INTERNAL_SERVICE_TOKEN: z.string().trim().min(1).optional(),
+    INTERNAL_SERVICE_TOKEN: internalServiceTokenSchema,
     AI_WORKER_URL: httpUrlSchema('AI_WORKER_URL').optional(),
     OIDC_ISSUER: httpUrlSchema('OIDC_ISSUER').optional(),
     OIDC_AUDIENCE: z.string().trim().min(1).optional(),
@@ -158,7 +166,7 @@ export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 
 export const JobRunnerEnvSchema = z
   .object({
-    NODE_ENV: NodeEnvSchema.default('development'),
+    NODE_ENV: NodeEnvSchema.default('production'),
     LOG_LEVEL: LogLevelSchema.default('info'),
     AUTH_MODE: AuthModeSchema.default('oidc'),
     DATABASE_URL: postgresUrlSchema,
@@ -170,7 +178,7 @@ export const JobRunnerEnvSchema = z
     S3_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
     S3_FORCE_PATH_STYLE: booleanStringSchema.default(true),
     CORS_ORIGIN: corsOriginSchema,
-    INTERNAL_SERVICE_TOKEN: z.string().trim().min(1).optional(),
+    INTERNAL_SERVICE_TOKEN: internalServiceTokenSchema,
     AI_WORKER_URL: httpUrlSchema('AI_WORKER_URL').optional(),
     WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(2),
     OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(1000),
@@ -183,7 +191,7 @@ export type JobRunnerEnv = z.infer<typeof JobRunnerEnvSchema>;
 
 export const WebEnvSchema = z
   .object({
-    NODE_ENV: NodeEnvSchema.default('development'),
+    NODE_ENV: NodeEnvSchema.default('production'),
     NEXT_PUBLIC_API_URL: httpUrlSchema('NEXT_PUBLIC_API_URL'),
     NEXT_PUBLIC_WS_URL: wsUrlSchema('NEXT_PUBLIC_WS_URL').optional(),
     NEXT_PUBLIC_APP_URL: httpUrlSchema('NEXT_PUBLIC_APP_URL').optional(),

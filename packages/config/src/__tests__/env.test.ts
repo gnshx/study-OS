@@ -91,6 +91,32 @@ describe('parseApiEnv', () => {
     }
   });
 
+  it('defaults NODE_ENV to production and rejects whitespace-padded INTERNAL_SERVICE_TOKEN', () => {
+    const { NODE_ENV: _ignored, ...withoutNodeEnv } = validApiBase;
+    expect(() => parseApiEnv(withoutNodeEnv)).toThrow(/dev_fixture/);
+    expect(() =>
+      parseApiEnv({
+        ...withoutNodeEnv,
+        AUTH_MODE: 'oidc',
+        INTERNAL_SERVICE_TOKEN: ` ${'x'.repeat(24)} `,
+      }),
+    ).toThrow(/whitespace/);
+
+    expect(() =>
+      parseJobRunnerEnv({
+        ...withoutNodeEnv,
+        AUTH_MODE: 'oidc',
+      }),
+    ).toThrow(/INTERNAL_SERVICE_TOKEN/);
+
+    expect(() =>
+      parseWebEnv({
+        NEXT_PUBLIC_API_URL: 'https://api.studyos.example',
+        NEXT_PUBLIC_AUTH_MODE: 'dev_fixture',
+      }),
+    ).toThrow(/dev_fixture/);
+  });
+
   it('rejects wildcard CORS_ORIGIN in production', () => {
     expect(() =>
       parseApiEnv({
