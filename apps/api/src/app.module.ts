@@ -59,6 +59,15 @@ import { PlannerController } from './planner/planner.controller.js';
 import { PlannerService } from './planner/planner.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { WsGatewayService } from './realtime/ws-gateway.js';
+import {
+  AdminModerationController,
+  AppealsController,
+  DataExportController,
+  ReportsController,
+  TelemetryController,
+} from './safety/safety.controller.js';
+import { SafetyService } from './safety/safety.service.js';
+import { TelemetryService } from './safety/telemetry.service.js';
 import { SpacesController } from './spaces/spaces.controller.js';
 import { SpacesService } from './spaces/spaces.service.js';
 import { TopicsController } from './topics/topics.controller.js';
@@ -194,6 +203,11 @@ export class AppModule {
         ChannelsController,
         MessagesController,
         NotificationsController,
+        ReportsController,
+        AdminModerationController,
+        AppealsController,
+        DataExportController,
+        TelemetryController,
       ],
       providers: [
         { provide: API_ENV, useValue: options.env },
@@ -215,6 +229,8 @@ export class AppModule {
         SpacesService,
         ConnectionsService,
         ChatService,
+        TelemetryService,
+        SafetyService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },
