@@ -79,6 +79,26 @@ export class FocusController {
     return this.focusService.applyAction(actor.userId, sessionId, body);
   }
 
+  @Post(':id/join')
+  @HttpCode(200)
+  public async joinSession(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) sessionId: string,
+  ): Promise<FocusParticipantView> {
+    const actor = requireActor(req);
+    return this.focusService.joinSession(actor.userId, sessionId);
+  }
+
+  @Post(':id/leave')
+  @HttpCode(200)
+  public async leaveSession(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) sessionId: string,
+  ): Promise<FocusParticipantView> {
+    const actor = requireActor(req);
+    return this.focusService.leaveSession(actor.userId, sessionId);
+  }
+
   @Put(':id/reflection')
   public async putReflection(
     @Req() req: Request,

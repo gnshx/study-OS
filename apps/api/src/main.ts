@@ -12,7 +12,9 @@ import type { AuthVerifier } from './auth/auth-verifier.interface.js';
 import { createRequestContextMiddleware } from './common/request-context.js';
 import { GLOBAL_API_PREFIX, type RedisHealthChecker } from './config/tokens.js';
 import type { DatabaseService } from './database/database.service.js';
+import type { Server as HttpServer } from 'node:http';
 import type { StorageAdapter } from './library/storage.service.js';
+import { WsGatewayService } from './realtime/ws-gateway.js';
 
 export interface CreateAppOptions {
   env?: ApiEnv;
@@ -89,6 +91,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<INestAp
   });
 
   app.enableShutdownHooks();
+  const wsGateway = app.get(WsGatewayService);
+  wsGateway.attachToServer(app.getHttpServer() as HttpServer);
 
   return app;
 }

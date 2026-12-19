@@ -64,6 +64,7 @@ import {
 } from '@/lib/library';
 import { formatShortDate } from '@/lib/missions';
 import { SESSION_QUERY_KEYS, getMe } from '@/lib/session';
+import { SOCIAL_QUERY_KEYS, listSpaces } from '@/lib/social';
 
 type UploadStage =
   | { phase: 'idle' }
@@ -1018,10 +1019,20 @@ function ShareCopyModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const spaceInputRef = useRef<HTMLInputElement | null>(null);
+  const spaceSelectRef = useRef<HTMLSelectElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   const submittingRef = useRef(submitting);
+
+  const spacesQuery = useQuery({
+    queryKey: SOCIAL_QUERY_KEYS.spaces('mine'),
+    queryFn: ({ signal }) => listSpaces('mine', signal),
+    enabled: resource !== null,
+    retry: false,
+  });
+  const activeSpaces = (spacesQuery.data?.data ?? []).filter(
+    (space) => space.status === 'active',
+  );
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -1044,7 +1055,7 @@ function ShareCopyModal({
     setConfirmed(false);
     setErrorMessage(null);
     const frame = window.requestAnimationFrame(() => {
-      spaceInputRef.current?.focus();
+      spaceSelectRef.current?.focus();
     });
 
     function handleKeyDown(event: KeyboardEvent): void {
@@ -1076,8 +1087,8 @@ function ShareCopyModal({
 
     const trimmedSpaceId = destinationSpaceId.trim();
     if (!UuidSchema.safeParse(trimmedSpaceId).success) {
-      setErrorMessage('Enter a valid destination space UUID.');
-      spaceInputRef.current?.focus();
+      setErrorMessage('Select a destination space.');
+      spaceSelectRef.current?.focus();
       return;
     }
     if (!confirmed) {
@@ -1172,22 +1183,64 @@ function ShareCopyModal({
               htmlFor={spaceInputId}
               className="block text-[14px] leading-[20px] font-medium text-ink"
             >
-              Destination space ID (UUID)
+              Destination space
             </label>
-            <input
-              ref={spaceInputRef}
-              id={spaceInputId}
-              type="text"
-              required
-              value={destinationSpaceId}
-              onChange={(event) => setDestinationSpaceId(event.target.value)}
-              disabled={submitting}
-              className="mt-1.5 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 font-code text-[13px] leading-[20px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
-            />
-            <p className="mt-1 text-[12px] leading-[16px] text-ink-muted">
-              Space browsing ships separately (EPIC-04). Paste an authorized
-              space UUID to copy this resource into it.
-            </p>
+            {spacesQuery.isPending ? (
+              <p className="mt-1.5 rounded-[var(--radius-sm)] border border-line bg-panel-alt px-3 py-2 text-[13px] text-ink-muted">
+                Loading your spaces…
+              </p>
+            ) : spacesQuery.isError ? (
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-err/50 bg-panel-alt px-3 py-2 text-[13px] text-ink">
+                <span>Could not load your spaces.</span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void spacesQuery.refetch();
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : activeSpaces.length === 0 ? (
+              <div className="mt-1.5 rounded-[var(--radius-sm)] border border-dashed border-line bg-panel-alt p-3.5 text-[13px] leading-[20px] text-ink-muted">
+                <p>You have not joined any active spaces yet.</p>
+                <Link
+                  href="/spaces"
+                  onClick={onClose}
+                  className="mt-1.5 inline-flex font-medium text-accent hover:underline"
+                >
+                  Create or join a space
+                </Link>
+              </div>
+            ) : (
+              <>
+                <select
+                  ref={spaceSelectRef}
+                  id={spaceInputId}
+                  required
+                  value={destinationSpaceId}
+                  onChange={(event) => {
+                    setDestinationSpaceId(event.target.value);
+                    setErrorMessage(null);
+                  }}
+                  disabled={submitting}
+                  className="mt-1.5 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 text-[14px] leading-[20px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+                >
+                  <option value="">Choose a space…</option>
+                  {activeSpaces.map((space) => (
+                    <option key={space.id} value={space.id}>
+                      {space.title} ({space.visibility})
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[12px] leading-[16px] text-ink-muted">
+                  Only active members of the selected space can access the new
+                  copy.
+                </p>
+              </>
+            )}
           </div>
 
           <div>
@@ -1253,7 +1306,12 @@ function ShareCopyModal({
             >
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={submitting}>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={submitting}
+              disabled={activeSpaces.length === 0 || spacesQuery.isPending}
+            >
               <Share2 className="h-4 w-4" aria-hidden="true" />
               <span>Create shared copy</span>
             </Button>

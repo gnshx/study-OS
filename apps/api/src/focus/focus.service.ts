@@ -254,14 +254,38 @@ export class FocusService {
     const serverTime = new Date(nowMs).toISOString();
 
     return this.database.withTransaction(async (client) => {
-      const locked = await client.query<FocusSessionRow & { is_participant: boolean }>(
+      const locked = await client.query<
+        FocusSessionRow & { is_participant: boolean; has_scope_access: boolean }
+      >(
         `SELECT fs.id, fs.creator_id, fs.scope, fs.space_id, fs.mission_id, fs.title, fs.goal,
                 fs.state, fs.planned_start_at, fs.duration_seconds, fs.started_at, fs.running_since,
                 fs.accumulated_seconds, fs.finished_at, fs.version, fs.created_at, fs.updated_at,
                 EXISTS (
                   SELECT 1 FROM session_participants sp
                   WHERE sp.session_id = fs.id AND sp.user_id = $2
-                ) AS is_participant
+                ) AS is_participant,
+                (
+                  (fs.scope = 'space' AND fs.space_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM space_members sm
+                    WHERE sm.space_id = fs.space_id AND sm.user_id = $2 AND sm.status = 'active'
+                  ))
+                  OR (fs.scope = 'mission' AND fs.mission_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM missions m
+                    WHERE m.id = fs.mission_id
+                      AND (
+                        (m.scope = 'personal' AND (
+                          m.owner_id = $2 OR EXISTS (
+                            SELECT 1 FROM mission_members mm
+                            WHERE mm.mission_id = m.id AND mm.user_id = $2 AND mm.status = 'active'
+                          )
+                        ))
+                        OR (m.scope = 'space' AND EXISTS (
+                          SELECT 1 FROM space_members sm
+                          WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
+                        ))
+                      )
+                  ))
+                ) AS has_scope_access
          FROM focus_sessions fs
          WHERE fs.id = $1
          FOR UPDATE OF fs`,
@@ -270,7 +294,8 @@ export class FocusService {
 
       let row: FocusSessionRow | undefined = locked.rows[0];
       const isParticipant = locked.rows[0]?.is_participant ?? false;
-      if (!row || (row.creator_id !== actorId && !isParticipant)) {
+      const hasScopeAccess = locked.rows[0]?.has_scope_access ?? false;
+      if (!row || (row.creator_id !== actorId && !isParticipant && !hasScopeAccess)) {
         throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
       }
 
@@ -476,6 +501,104 @@ export class FocusService {
       throw new AppError(500, 'INTERNAL_ERROR', 'Failed to save reflection');
     }
     return mapParticipantRow(participantRow);
+  }
+
+  public async joinSession(actorId: string, sessionId: string): Promise<FocusParticipantView> {
+    return this.database.withTransaction(async (client) => {
+      const res = await client.query<FocusSessionRow>(
+        `SELECT id, creator_id, scope, space_id, mission_id, title, goal, state,
+                planned_start_at, duration_seconds, started_at, running_since,
+                accumulated_seconds, finished_at, version, created_at, updated_at
+         FROM focus_sessions
+         WHERE id = $1
+         FOR UPDATE`,
+        [sessionId],
+      );
+      const session = res.rows[0];
+      if (!session) {
+        throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+      }
+
+      if (session.creator_id !== actorId) {
+        if (session.scope === 'personal') {
+          throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+        }
+        if (session.scope === 'space') {
+          await this.assertActiveSpaceMember(client, session.space_id!, actorId);
+        } else if (session.scope === 'mission') {
+          await this.assertMissionAccess(client, session.mission_id!, actorId);
+        }
+      }
+
+      if (session.state === 'cancelled') {
+        throw new AppError(422, 'INVALID_STATE', 'Cannot join a cancelled focus session');
+      }
+
+      const upserted = await client.query<FocusParticipantRow>(
+        `INSERT INTO session_participants (session_id, user_id, completion_state, joined_at, left_at)
+         VALUES ($1, $2, 'joined', now(), NULL)
+         ON CONFLICT (session_id, user_id)
+         DO UPDATE SET
+           completion_state = CASE
+             WHEN session_participants.completion_state = 'reflected' THEN 'reflected'
+             ELSE 'joined'
+           END,
+           left_at = NULL,
+           updated_at = now()
+         RETURNING session_id, user_id, completion_state, self_report, reflection_private,
+                   joined_at, left_at, updated_at`,
+        [sessionId, actorId],
+      );
+
+      await client.query(
+        `INSERT INTO session_attendance_segments (session_id, user_id, joined_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (session_id, user_id) WHERE left_at IS NULL
+         DO NOTHING`,
+        [sessionId, actorId],
+      );
+
+      return mapParticipantRow(upserted.rows[0]!);
+    });
+  }
+
+  public async leaveSession(actorId: string, sessionId: string): Promise<FocusParticipantView> {
+    return this.database.withTransaction(async (client) => {
+      const existing = await client.query<FocusParticipantRow>(
+        `SELECT session_id, user_id, completion_state, self_report, reflection_private,
+                joined_at, left_at, updated_at
+         FROM session_participants
+         WHERE session_id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [sessionId, actorId],
+      );
+      if (!existing.rows[0]) {
+        throw new AppError(404, 'NOT_FOUND', 'Focus session participation not found');
+      }
+
+      await client.query(
+        `UPDATE session_attendance_segments
+         SET left_at = GREATEST(joined_at, now())
+         WHERE session_id = $1 AND user_id = $2 AND left_at IS NULL`,
+        [sessionId, actorId],
+      );
+
+      const updated = await client.query<FocusParticipantRow>(
+        `UPDATE session_participants
+         SET completion_state = CASE
+               WHEN completion_state = 'reflected' THEN 'reflected'
+               ELSE 'left'
+             END,
+             left_at = now(),
+             updated_at = now()
+         WHERE session_id = $1 AND user_id = $2
+         RETURNING session_id, user_id, completion_state, self_report, reflection_private,
+                   joined_at, left_at, updated_at`,
+        [sessionId, actorId],
+      );
+
+      return mapParticipantRow(updated.rows[0]!);
+    });
   }
 
   public async reconcileSessionById(

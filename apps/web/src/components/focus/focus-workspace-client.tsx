@@ -16,6 +16,8 @@ import {
   Play,
   RefreshCw,
   Square,
+  UserMinus,
+  UserPlus,
   Wifi,
   WifiOff,
   XCircle,
@@ -43,8 +45,11 @@ import {
   formatClockSeconds,
   formatDurationSummary,
   getFocusSessionDetail,
+  joinFocusSession,
+  leaveFocusSession,
   performFocusSessionAction,
 } from '@/lib/focus';
+import { SESSION_QUERY_KEYS, getMe } from '@/lib/session';
 
 export interface FocusWorkspaceClientProps {
   sessionId: string;
@@ -62,11 +67,17 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
     retry: false,
   });
 
+  const meQuery = useQuery({
+    queryKey: SESSION_QUERY_KEYS.me,
+    queryFn: ({ signal }) => getMe(signal),
+    retry: false,
+  });
+
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<
-    FocusSessionAction['action'] | null
+    FocusSessionAction['action'] | 'join' | 'leave' | null
   >(null);
 
   // Anchor timer rendering to serverTime + performance.now() monotonic offset.
@@ -77,6 +88,21 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
   const previousStateRef = useRef<FocusSession['state'] | null>(null);
 
   const session = sessionQuery.data?.session;
+  const myParticipant = sessionQuery.data?.myParticipant ?? null;
+  const currentUserId = meQuery.data?.user.id ?? null;
+  const isHost =
+    session && currentUserId ? session.creatorId === currentUserId : false;
+  const isSharedSession = Boolean(session && session.scope !== 'personal');
+  const isJoinedParticipant =
+    myParticipant !== null && myParticipant.completionState !== 'left';
+  const canToggleSharedParticipation = Boolean(
+    session &&
+      isSharedSession &&
+      currentUserId &&
+      !isHost &&
+      session.state !== 'completed' &&
+      session.state !== 'cancelled',
+  );
 
   const syncAnchorFromSession = useCallback((snapshot: FocusSession): void => {
     const nowPerf =
@@ -230,6 +256,35 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
             : 'Could not update session state right now.',
         );
       }
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function handleMembershipAction(
+    mode: 'join' | 'leave',
+  ): Promise<void> {
+    if (!session) {
+      return;
+    }
+    setActionError(null);
+    setPendingAction(mode);
+    try {
+      if (mode === 'join') {
+        await joinFocusSession(session.id);
+      } else {
+        await leaveFocusSession(session.id);
+      }
+      await sessionQuery.refetch();
+      await queryClient.invalidateQueries({ queryKey: FOCUS_QUERY_KEYS.list });
+    } catch (error) {
+      setActionError(
+        error instanceof ApiError
+          ? error.message
+          : mode === 'join'
+            ? 'Could not join this focus session right now.'
+            : 'Could not leave this focus session right now.',
+      );
     } finally {
       setPendingAction(null);
     }
@@ -451,7 +506,37 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                    {session.state === 'scheduled' && (
+                    {canToggleSharedParticipation && (
+                      isJoinedParticipant ? (
+                        <Button
+                          variant="secondary"
+                          size="lg"
+                          loading={pendingAction === 'leave'}
+                          disabled={!isOnline || pendingAction !== null}
+                          onClick={() => {
+                            void handleMembershipAction('leave');
+                          }}
+                        >
+                          <UserMinus className="h-4 w-4" aria-hidden="true" />
+                          <span>Leave session</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="lg"
+                          loading={pendingAction === 'join'}
+                          disabled={!isOnline || pendingAction !== null}
+                          onClick={() => {
+                            void handleMembershipAction('join');
+                          }}
+                        >
+                          <UserPlus className="h-4 w-4" aria-hidden="true" />
+                          <span>Join session</span>
+                        </Button>
+                      )
+                    )}
+
+                    {session.state === 'scheduled' && (!isSharedSession || !currentUserId || isHost) && (
                       <>
                         <Button
                           variant="primary"
@@ -480,7 +565,7 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       </>
                     )}
 
-                    {session.state === 'running' && (
+                    {session.state === 'running' && (!isSharedSession || !currentUserId || isHost) && (
                       <>
                         <Button
                           variant="primary"
@@ -509,7 +594,7 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       </>
                     )}
 
-                    {session.state === 'paused' && (
+                    {session.state === 'paused' && (!isSharedSession || !currentUserId || isHost) && (
                       <>
                         <Button
                           variant="primary"
@@ -578,6 +663,13 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                         <RefreshCw className="h-4 w-4" aria-hidden="true" />
                         <span>Sync timer</span>
                       </Button>
+                    )}
+
+                    {canToggleSharedParticipation && (
+                      <p className="w-full text-[12px] leading-[16px] text-ink-muted">
+                        Leaving a shared session only removes you — the host timer
+                        continues for other participants.
+                      </p>
                     )}
                   </div>
                 </CardContent>

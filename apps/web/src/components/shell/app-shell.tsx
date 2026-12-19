@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, type ComponentType, type ReactNode } from 'react';
 import { ApiStatusBadge, ThemeToggle, cn } from '@/components/ui';
+import { NotificationsPopover } from '@/components/shell/notifications-popover';
 import { getInitials, logoutSession } from '@/lib/session';
 
 export type ShellNavKey =
@@ -48,16 +49,14 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
   {
     key: 'discover',
     label: 'Discover',
-    href: '/coming-soon?module=discover',
+    href: '/discover',
     icon: Compass,
-    roadmapEpic: 'EPIC-03',
   },
   {
     key: 'spaces',
     label: 'Spaces',
-    href: '/coming-soon?module=spaces',
+    href: '/spaces',
     icon: Users,
-    roadmapEpic: 'EPIC-04',
   },
   {
     key: 'missions',
@@ -91,13 +90,13 @@ const MOBILE_TABS: readonly NavItem[] = [
   {
     key: 'discover',
     label: 'Discover',
-    href: '/coming-soon?module=discover',
+    href: '/discover',
     icon: Compass,
   },
   {
     key: 'spaces',
     label: 'Spaces',
-    href: '/coming-soon?module=spaces',
+    href: '/spaces',
     icon: Users,
   },
   {
@@ -117,7 +116,7 @@ const MOBILE_TABS: readonly NavItem[] = [
 export interface AppShellProps {
   children: ReactNode;
   activeNavKey?: ShellNavKey;
-  user?: Pick<SessionUser, 'email' | 'role'> | null;
+  user?: (Pick<SessionUser, 'email' | 'role'> & { id?: string }) | null;
   displayName?: string | null;
 }
 
@@ -138,8 +137,14 @@ export function AppShell({
     activeNavKey ??
     (pathname === '/home'
       ? 'home'
-      : pathname === '/settings'
-        ? 'settings'
+      : pathname === '/discover' ||
+          pathname === '/connections' ||
+          pathname.startsWith('/dm/')
+        ? 'discover'
+        : pathname === '/spaces' || pathname.startsWith('/spaces/')
+          ? 'spaces'
+          : pathname === '/settings'
+            ? 'settings'
         : pathname === '/missions' ||
             pathname.startsWith('/missions/') ||
             pathname.startsWith('/sessions/')
@@ -204,6 +209,10 @@ export function AppShell({
 
           <div className="flex shrink-0 items-center gap-2">
             <ApiStatusBadge className="hidden sm:inline-flex" />
+            <NotificationsPopover
+              userId={user?.id ?? null}
+              enabled={Boolean(resolvedName)}
+            />
             <ThemeToggle />
 
             {resolvedName ? (

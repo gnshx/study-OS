@@ -21,7 +21,15 @@ import {
 import { DevFixtureAuthVerifier } from './auth/dev-fixture-verifier.js';
 import { BuddyController } from './buddy/buddy.controller.js';
 import { BuddyService } from './buddy/buddy.service.js';
+import { ChannelsController, MessagesController } from './chat/chat.controller.js';
+import { ChatService } from './chat/chat.service.js';
 import { HttpExceptionFilter } from './common/http-exception.filter.js';
+import {
+  BlocksController,
+  ConnectionsController,
+  DiscoverController,
+} from './connections/connections.controller.js';
+import { ConnectionsService } from './connections/connections.service.js';
 import {
   AI_WORKER_CLIENT,
   API_ENV,
@@ -49,6 +57,10 @@ import {
 import { MissionsService } from './missions/missions.service.js';
 import { PlannerController } from './planner/planner.controller.js';
 import { PlannerService } from './planner/planner.service.js';
+import { NotificationsController } from './notifications/notifications.controller.js';
+import { WsGatewayService } from './realtime/ws-gateway.js';
+import { SpacesController } from './spaces/spaces.controller.js';
+import { SpacesService } from './spaces/spaces.service.js';
 import { TopicsController } from './topics/topics.controller.js';
 
 export interface AppModuleOptions {
@@ -175,6 +187,13 @@ export class AppModule {
         NotebooksController,
         ThreadsController,
         BuddyController,
+        SpacesController,
+        DiscoverController,
+        ConnectionsController,
+        BlocksController,
+        ChannelsController,
+        MessagesController,
+        NotificationsController,
       ],
       providers: [
         { provide: API_ENV, useValue: options.env },
@@ -192,6 +211,10 @@ export class AppModule {
         LibraryService,
         AiService,
         BuddyService,
+        WsGatewayService,
+        SpacesService,
+        ConnectionsService,
+        ChatService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },
@@ -205,6 +228,7 @@ export class AppModule {
         AUTH_VERIFIER,
         STORAGE_SERVICE,
         AI_WORKER_CLIENT,
+        WsGatewayService,
       ],
     };
   }

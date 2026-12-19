@@ -140,6 +140,49 @@ export async function performFocusSessionAction(
   });
 }
 
+export const FocusMembershipActionResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  participant: z
+    .object({
+      completionState: z.string().min(1),
+      selfReport: FocusCompletionSelfReportSchema.nullable().optional(),
+      reflectionPrivate: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+export type FocusMembershipActionResponse = z.infer<
+  typeof FocusMembershipActionResponseSchema
+>;
+
+export async function joinFocusSession(
+  sessionId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<FocusMembershipActionResponse> {
+  const validId = UuidSchema.parse(sessionId);
+  return apiFetch(`/api/v1/sessions/${encodeURIComponent(validId)}/join`, {
+    method: 'POST',
+    csrfToken: resolveCsrfToken(csrfToken),
+    schema: FocusMembershipActionResponseSchema,
+    signal,
+  });
+}
+
+export async function leaveFocusSession(
+  sessionId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<FocusMembershipActionResponse> {
+  const validId = UuidSchema.parse(sessionId);
+  return apiFetch(`/api/v1/sessions/${encodeURIComponent(validId)}/leave`, {
+    method: 'POST',
+    csrfToken: resolveCsrfToken(csrfToken),
+    schema: FocusMembershipActionResponseSchema,
+    signal,
+  });
+}
+
 export async function saveFocusReflection(
   sessionId: string,
   input: FocusReflectionClientInput,
