@@ -90,6 +90,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
           validationCode: 'VALIDATION_ERROR',
         };
       }
+      if (exception.code === 'ACCOUNT_DISABLED') {
+        safeDetails = {
+          ...(safeDetails ?? {}),
+          reason: 'ACCOUNT_DISABLED',
+        };
+      }
 
       envelope = ErrorEnvelopeSchema.parse({
         error: {

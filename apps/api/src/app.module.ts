@@ -8,7 +8,9 @@ import {
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { type ApiEnv, createLogger, type Logger } from '@studyos/config';
 import { Redis } from 'ioredis';
+import { AuthController } from './auth/auth.controller.js';
 import { AuthGuard } from './auth/auth.guard.js';
+import { AuthService } from './auth/auth.service.js';
 import {
   type AuthVerifier,
   UnconfiguredOidcAuthVerifier,
@@ -25,6 +27,9 @@ import {
 } from './config/tokens.js';
 import { DatabaseService } from './database/database.service.js';
 import { HealthController } from './health/health.controller.js';
+import { MeController } from './me/me.controller.js';
+import { MeService } from './me/me.service.js';
+import { TopicsController } from './topics/topics.controller.js';
 
 export interface AppModuleOptions {
   env: ApiEnv;
@@ -123,13 +128,15 @@ export class AppModule {
 
     return {
       module: AppModule,
-      controllers: [HealthController],
+      controllers: [HealthController, AuthController, TopicsController, MeController],
       providers: [
         { provide: API_ENV, useValue: options.env },
         { provide: API_LOGGER, useValue: logger },
         databaseProvider,
         redisHealthProvider,
         authVerifierProvider,
+        AuthService,
+        MeService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },

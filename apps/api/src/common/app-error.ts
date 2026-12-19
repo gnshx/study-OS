@@ -1,6 +1,6 @@
 import type { ErrorCode } from '@studyos/contracts';
 
-export type AppErrorCode = ErrorCode | 'VALIDATION_ERROR';
+export type AppErrorCode = ErrorCode | 'VALIDATION_ERROR' | 'ACCOUNT_DISABLED';
 
 export class AppError extends Error {
   public readonly status: number;
@@ -24,6 +24,9 @@ export class AppError extends Error {
 export function toWireErrorCode(code: AppErrorCode): ErrorCode {
   if (code === 'VALIDATION_ERROR') {
     return 'BAD_REQUEST';
+  }
+  if (code === 'ACCOUNT_DISABLED') {
+    return 'FORBIDDEN';
   }
   return code;
 }
