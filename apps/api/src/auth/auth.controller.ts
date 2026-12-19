@@ -15,6 +15,16 @@ import {
 } from '../me/profile-mappers.js';
 import { Public } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
+import { CSRF_HEADER_NAME, verifyCsrfDoubleSubmit } from './csrf.js';
+
+function parseAllowedOrigins(rawCorsOrigin: string): Set<string> {
+  return new Set(
+    rawCorsOrigin
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && entry !== '*'),
+  );
+}
 
 function extractBootstrapToken(
   body: AuthBootstrapRequest,
@@ -87,7 +97,29 @@ export class AuthController {
   @Public()
   @Post('logout')
   @HttpCode(200)
-  public logout(@Res({ passthrough: true }) res: Response): { ok: true } {
+  public logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): { ok: true } {
+    const cookies = req.cookies as Record<string, unknown> | undefined;
+    const sessionCookie = cookies?.[this.env.SESSION_COOKIE_NAME];
+    if (typeof sessionCookie === 'string' && sessionCookie.trim().length > 0) {
+      const hasValidCsrf = verifyCsrfDoubleSubmit(
+        cookies?.[this.env.CSRF_COOKIE_NAME],
+        req.headers[CSRF_HEADER_NAME],
+      );
+      const originHeader = req.headers.origin;
+      const allowedOrigins = parseAllowedOrigins(this.env.CORS_ORIGIN);
+      const hasAllowedOrigin =
+        typeof originHeader === 'string' &&
+        originHeader.trim().length > 0 &&
+        originHeader !== 'null' &&
+        allowedOrigins.has(originHeader.trim());
+
+      if (!hasValidCsrf && !hasAllowedOrigin) {
+        throw new AppError(403, 'CSRF_INVALID', 'Invalid or missing CSRF token');
+      }
+    }
     return this.authService.logout(res);
   }
 }

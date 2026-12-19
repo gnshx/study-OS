@@ -21,6 +21,9 @@ import { AppError } from '../common/app-error.js';
 import { DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
 import { getPgErrorCode } from '../me/profile-mappers.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
+
+const SPACE_STAFF_ROLES = new Set(['owner', 'admin', 'moderator']);
 
 export const MissionPatchSchema = z
   .object({
@@ -133,6 +136,7 @@ interface MilestoneAccessRow {
   owner_id: string;
   space_id: string | null;
   has_space_access: boolean;
+  space_role: string | null;
 }
 
 interface TaskAccessRow {
@@ -230,7 +234,10 @@ function assertDueAfterStart(startIso: string, dueIso: string | null): void {
 
 @Injectable()
 export class MissionsService {
-  public constructor(@Inject(DATABASE_SERVICE) private readonly database: DatabaseService) {}
+  public constructor(
+    @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
+  ) {}
 
   public async listMissions(actorId: string): Promise<{ data: MissionSummary[] }> {
     const result = await this.database.query<MissionSummaryRow>(
@@ -296,8 +303,9 @@ export class MissionsService {
     const dueAt = input.dueAt ?? null;
     assertDueAfterStart(startAt, dueAt);
 
+    let mission: Mission;
     try {
-      return await this.database.withTransaction(async (client) => {
+      mission = await this.database.withTransaction(async (client) => {
         if (input.scope === 'space') {
           await this.assertActiveSpaceMember(client, input.spaceId!, actorId);
         }
@@ -339,6 +347,118 @@ export class MissionsService {
       }
       throw error;
     }
+
+    await this.telemetry
+      .recordEvent(actorId, 'mission_created', { scope: mission.scope })
+      .catch(() => {});
+    return mission;
+  }
+
+  public async joinMission(
+    actorId: string,
+    missionId: string,
+  ): Promise<{ missionId: string; userId: string; status: 'active'; joined: true }> {
+    const result = await this.database.withTransaction(async (client) => {
+      const mRes = await client.query<{
+        id: string;
+        scope: 'personal' | 'space';
+        owner_id: string;
+        space_id: string | null;
+        status: MissionStatus;
+      }>(
+        `SELECT id, scope, owner_id, space_id, status
+         FROM missions
+         WHERE id = $1
+         FOR UPDATE`,
+        [missionId],
+      );
+      const mission = mRes.rows[0];
+      if (!mission) {
+        throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+      }
+
+      if (mission.scope === 'personal') {
+        if (mission.owner_id !== actorId) {
+          throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+        }
+      } else {
+        await this.assertActiveSpaceMember(client, mission.space_id!, actorId);
+      }
+
+      if (mission.status === 'archived') {
+        throw new AppError(422, 'INVALID_STATE', 'Cannot join an archived mission');
+      }
+
+      const existingRes = await client.query<{ status: string }>(
+        `SELECT status FROM mission_members WHERE mission_id = $1 AND user_id = $2 FOR UPDATE`,
+        [missionId, actorId],
+      );
+      const alreadyActive = existingRes.rows[0]?.status === 'active';
+
+      await client.query(
+        `INSERT INTO mission_members (mission_id, user_id, status, joined_at, left_at)
+         VALUES ($1, $2, 'active', now(), NULL)
+         ON CONFLICT (mission_id, user_id)
+         DO UPDATE SET status = 'active', left_at = NULL, updated_at = now()`,
+        [missionId, actorId],
+      );
+
+      return { alreadyActive, scope: mission.scope };
+    });
+
+    if (!result.alreadyActive) {
+      await this.telemetry
+        .recordEvent(actorId, 'mission_joined', { scope: result.scope })
+        .catch(() => {});
+    }
+
+    return {
+      missionId,
+      userId: actorId,
+      status: 'active',
+      joined: true,
+    };
+  }
+
+  public async leaveMission(
+    actorId: string,
+    missionId: string,
+  ): Promise<{ missionId: string; userId: string; status: 'left'; left: true }> {
+    await this.database.withTransaction(async (client) => {
+      const mRes = await client.query<{ id: string; owner_id: string }>(
+        `SELECT id, owner_id FROM missions WHERE id = $1 FOR UPDATE`,
+        [missionId],
+      );
+      const mission = mRes.rows[0];
+      if (!mission) {
+        throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+      }
+
+      const memberRes = await client.query<{ status: string }>(
+        `SELECT status FROM mission_members WHERE mission_id = $1 AND user_id = $2 FOR UPDATE`,
+        [missionId, actorId],
+      );
+      if (!memberRes.rows[0] || memberRes.rows[0].status !== 'active') {
+        throw new AppError(404, 'NOT_FOUND', 'Mission membership not found');
+      }
+      if (mission.owner_id === actorId) {
+        throw new AppError(422, 'INVALID_STATE', 'Mission owner cannot leave their own mission');
+      }
+
+      await client.query(
+        `UPDATE mission_members
+         SET status = 'left', left_at = now(), updated_at = now()
+         WHERE mission_id = $1 AND user_id = $2`,
+        [missionId, actorId],
+      );
+    });
+
+    return {
+      missionId,
+      userId: actorId,
+      status: 'left',
+      left: true,
+    };
   }
 
   public async getMissionDetail(actorId: string, missionId: string): Promise<MissionDetail> {
@@ -446,16 +566,18 @@ export class MissionsService {
   ): Promise<Mission> {
     try {
       return await this.database.withTransaction(async (client) => {
-        const locked = await client.query<MissionRow & { has_space_access: boolean }>(
+        const locked = await client.query<
+          MissionRow & { has_space_access: boolean; space_role: string | null }
+        >(
           `SELECT m.id, m.scope, m.owner_id, m.space_id, m.title, m.description, m.outcome,
                   m.status, m.start_at, m.due_at, m.version, m.created_at, m.updated_at,
                   (
-                    m.scope = 'personal' OR EXISTS (
-                      SELECT 1 FROM space_members sm
-                      WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
-                    )
-                  ) AS has_space_access
+                    m.scope = 'personal' OR sm.status = 'active'
+                  ) AS has_space_access,
+                  sm.role AS space_role
            FROM missions m
+           LEFT JOIN space_members sm
+             ON sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
            WHERE m.id = $1
            FOR UPDATE OF m`,
           [missionId, actorId],
@@ -466,11 +588,17 @@ export class MissionsService {
           throw new AppError(404, 'NOT_FOUND', 'Mission not found');
         }
 
-        if (row.owner_id !== actorId) {
+        const canEditSpaceMission =
+          row.scope === 'space' && row.space_role !== null && SPACE_STAFF_ROLES.has(row.space_role);
+        if (row.owner_id !== actorId && !canEditSpaceMission) {
           if (row.scope === 'personal') {
             throw new AppError(404, 'NOT_FOUND', 'Mission not found');
           }
-          throw new AppError(403, 'FORBIDDEN', 'Only the mission owner can update this mission');
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only the mission owner or space staff can update this mission',
+          );
         }
 
         if (row.version !== input.expectedVersion) {
@@ -556,15 +684,16 @@ export class MissionsService {
       scope: 'personal' | 'space';
       owner_id: string;
       has_space_access: boolean;
+      space_role: string | null;
     }>(
       `SELECT m.id, m.scope, m.owner_id,
               (
-                m.scope = 'personal' OR EXISTS (
-                  SELECT 1 FROM space_members sm
-                  WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
-                )
-              ) AS has_space_access
+                m.scope = 'personal' OR sm.status = 'active'
+              ) AS has_space_access,
+              sm.role AS space_role
        FROM missions m
+       LEFT JOIN space_members sm
+         ON sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
        WHERE m.id = $1
        LIMIT 1`,
       [missionId, actorId],
@@ -574,11 +703,19 @@ export class MissionsService {
     if (!mission || !mission.has_space_access) {
       throw new AppError(404, 'NOT_FOUND', 'Mission not found');
     }
-    if (mission.owner_id !== actorId) {
+    const canEditSpaceMission =
+      mission.scope === 'space' &&
+      mission.space_role !== null &&
+      SPACE_STAFF_ROLES.has(mission.space_role);
+    if (mission.owner_id !== actorId && !canEditSpaceMission) {
       if (mission.scope === 'personal') {
         throw new AppError(404, 'NOT_FOUND', 'Mission not found');
       }
-      throw new AppError(403, 'FORBIDDEN', 'Only the mission owner can add milestones');
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the mission owner or space staff can add milestones',
+      );
     }
 
     try {
@@ -617,13 +754,13 @@ export class MissionsService {
               m.owner_id,
               m.space_id,
               (
-                m.scope = 'personal' OR EXISTS (
-                  SELECT 1 FROM space_members sm
-                  WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
-                )
-              ) AS has_space_access
+                m.scope = 'personal' OR sm.status = 'active'
+              ) AS has_space_access,
+              sm.role AS space_role
        FROM milestones ms
        JOIN missions m ON m.id = ms.mission_id
+       LEFT JOIN space_members sm
+         ON sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
        WHERE ms.id = $1
        LIMIT 1`,
       [milestoneId, actorId],
@@ -633,11 +770,17 @@ export class MissionsService {
     if (!row || !row.has_space_access) {
       throw new AppError(404, 'NOT_FOUND', 'Milestone not found');
     }
-    if (row.owner_id !== actorId) {
+    const canEditSpaceMission =
+      row.scope === 'space' && row.space_role !== null && SPACE_STAFF_ROLES.has(row.space_role);
+    if (row.owner_id !== actorId && !canEditSpaceMission) {
       if (row.scope === 'personal') {
         throw new AppError(404, 'NOT_FOUND', 'Milestone not found');
       }
-      throw new AppError(403, 'FORBIDDEN', 'Only the mission owner can add tasks');
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the mission owner or space staff can add tasks',
+      );
     }
 
     try {

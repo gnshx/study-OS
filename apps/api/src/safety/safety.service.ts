@@ -222,6 +222,9 @@ export class SafetyService {
       if (!report) {
         throw new AppError(404, 'NOT_FOUND', 'Report not found');
       }
+      if (report.status !== 'open' && report.status !== 'in_review') {
+        throw new AppError(422, 'INVALID_STATE', 'Report has already been resolved or dismissed');
+      }
       if (report.target_type !== input.targetType || report.target_id !== input.targetId) {
         throw new AppError(400, 'BAD_REQUEST', 'Action target must match the reported target');
       }
@@ -231,16 +234,29 @@ export class SafetyService {
       let revokeUserId: string | null = null;
       let nextStatus: ReportStatus = input.actionType === 'dismiss' ? 'dismissed' : 'resolved';
 
-      if (input.actionType === 'suspend_user') {
+      if (input.actionType === 'ban_from_space') {
+        throw new AppError(
+          422,
+          'INVALID_STATE',
+          'ban_from_space is not supported until spaceId target is modeled',
+        );
+      } else if (input.actionType === 'suspend_user') {
         if (input.targetType !== 'user') {
           throw new AppError(422, 'INVALID_STATE', 'suspend_user requires a user target');
         }
-        const usr = await client.query<{ status: string }>(
-          `SELECT status FROM users WHERE id = $1 FOR UPDATE`,
+        if (input.targetId === actor.userId) {
+          throw new AppError(403, 'FORBIDDEN', 'You cannot suspend your own account');
+        }
+        const usr = await client.query<{ status: string; platform_role: string }>(
+          `SELECT status, platform_role FROM users WHERE id = $1 FOR UPDATE`,
           [input.targetId],
         );
         if (!usr.rows[0]) {
           throw new AppError(404, 'NOT_FOUND', 'Target user not found');
+        }
+        const targetRole = usr.rows[0].platform_role;
+        if (actor.role !== 'admin' && (targetRole === 'admin' || targetRole === 'moderator')) {
+          throw new AppError(403, 'FORBIDDEN', 'Only admins can suspend staff accounts');
         }
         beforeState.userStatus = usr.rows[0].status;
         await client.query(`UPDATE users SET status = 'suspended', updated_at = now() WHERE id = $1`, [
@@ -509,6 +525,22 @@ export class SafetyService {
   ): Promise<AppealView> {
     assertStaff(actor);
     return this.database.withTransaction(async (client) => {
+      const existing = await client.query<{
+        id: string;
+        requester_id: string;
+        state: 'pending' | 'reviewed';
+      }>(`SELECT id, requester_id, state FROM appeals WHERE id = $1 FOR UPDATE`, [appealId]);
+      const appeal = existing.rows[0];
+      if (!appeal) {
+        throw new AppError(404, 'NOT_FOUND', 'Appeal not found');
+      }
+      if (appeal.requester_id === actor.userId) {
+        throw new AppError(403, 'FORBIDDEN', 'You cannot review your own appeal');
+      }
+      if (appeal.state !== 'pending') {
+        throw new AppError(422, 'INVALID_STATE', 'Appeal has already been reviewed');
+      }
+
       const updated = await client.query<{
         id: string;
         requester_id: string;
@@ -525,14 +557,11 @@ export class SafetyService {
              resolution = $2,
              reviewer_id = $3,
              updated_at = now()
-         WHERE id = $1
+         WHERE id = $1 AND state = 'pending'
          RETURNING id, requester_id, action_id, explanation, state, resolution, reviewer_id, created_at, updated_at`,
         [appealId, resolution, actor.userId],
       );
-      const row = updated.rows[0];
-      if (!row) {
-        throw new AppError(404, 'NOT_FOUND', 'Appeal not found');
-      }
+      const row = updated.rows[0]!;
       await client.query(
         `INSERT INTO audit_log (actor_id, action, target_type, target_id, scope_metadata, reason, request_id)
          VALUES ($1, 'appeal.reviewed', 'appeal', $2, '{}'::jsonb, $3, $4)`,
@@ -587,57 +616,77 @@ export class SafetyService {
     dataRequestId: string,
     requestId: string | undefined,
   ): Promise<Record<string, unknown>> {
-    const reqRes = await this.database.query<{ id: string; user_id: string; type: string }>(
-      `SELECT id, user_id, type FROM data_requests WHERE id = $1 LIMIT 1`,
-      [dataRequestId],
-    );
-    const dataReq = reqRes.rows[0];
-    if (!dataReq || dataReq.user_id !== actor.userId || dataReq.type !== 'export') {
-      throw new AppError(404, 'NOT_FOUND', 'Export request not found');
-    }
+    return this.database.withTransaction(async (client) => {
+      const reqRes = await client.query<{
+        id: string;
+        user_id: string;
+        type: string;
+        state: 'pending' | 'processing' | 'complete' | 'failed';
+        expires_at: Date | string | null;
+      }>(
+        `SELECT id, user_id, type, state, expires_at
+         FROM data_requests
+         WHERE id = $1
+         FOR UPDATE`,
+        [dataRequestId],
+      );
+      const dataReq = reqRes.rows[0];
+      if (!dataReq || dataReq.user_id !== actor.userId || dataReq.type !== 'export') {
+        throw new AppError(404, 'NOT_FOUND', 'Export request not found');
+      }
+      if (dataReq.expires_at !== null && new Date(dataReq.expires_at).getTime() <= Date.now()) {
+        throw new AppError(422, 'INVALID_STATE', 'Export request has expired');
+      }
+      if (dataReq.state === 'complete') {
+        throw new AppError(422, 'INVALID_STATE', 'Export bundle has already been downloaded');
+      }
+      if (dataReq.state === 'failed') {
+        throw new AppError(422, 'INVALID_STATE', 'Export request failed');
+      }
 
-    const [profileRes, goalsRes, missionsRes, notesRes, messagesRes, reflectionsRes, memoryRes] =
-      await Promise.all([
-        this.database.query(
-          `SELECT display_name, university_label, field_of_study, declared_level, bio, timezone, style, discoverable
-           FROM profiles WHERE user_id = $1`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT goal_type, title, intent, visibility, active, created_at
-           FROM profile_goals WHERE user_id = $1`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT id, scope, title, description, outcome, status, created_at
-           FROM missions WHERE owner_id = $1`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT id, resource_id, page_number, body, created_at, updated_at
-           FROM private_notes WHERE author_id = $1`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT id, channel_id, sequence, body_text, deleted_at, created_at
-           FROM messages WHERE author_id = $1 AND deleted_at IS NULL`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT session_id, completion_state, self_report, reflection_private, updated_at
-           FROM session_participants WHERE user_id = $1`,
-          [actor.userId],
-        ),
-        this.database.query(
-          `SELECT key, value_json, source_ref, updated_at
-           FROM buddy_memory WHERE user_id = $1`,
-          [actor.userId],
-        ),
-      ]);
+      const profileRes = await client.query(
+        `SELECT display_name, university_label, field_of_study, declared_level, bio, timezone, style, discoverable
+         FROM profiles WHERE user_id = $1`,
+        [actor.userId],
+      );
+      const goalsRes = await client.query(
+        `SELECT goal_type, title, intent, visibility, active, created_at
+         FROM profile_goals WHERE user_id = $1`,
+        [actor.userId],
+      );
+      const missionsRes = await client.query(
+        `SELECT id, scope, title, description, outcome, status, created_at
+         FROM missions WHERE owner_id = $1`,
+        [actor.userId],
+      );
+      const notesRes = await client.query(
+        `SELECT id, resource_id, page_number, body, created_at, updated_at
+         FROM private_notes WHERE author_id = $1`,
+        [actor.userId],
+      );
+      const messagesRes = await client.query(
+        `SELECT id, channel_id, sequence, body_text, deleted_at, created_at
+         FROM messages WHERE author_id = $1 AND deleted_at IS NULL`,
+        [actor.userId],
+      );
+      const reflectionsRes = await client.query(
+        `SELECT session_id, completion_state, self_report, reflection_private, updated_at
+         FROM session_participants WHERE user_id = $1`,
+        [actor.userId],
+      );
+      const memoryRes = await client.query(
+        `SELECT key, value_json, source_ref, updated_at
+         FROM buddy_memory WHERE user_id = $1`,
+        [actor.userId],
+      );
 
-    await this.database.withTransaction(async (client) => {
       await client.query(
-        `UPDATE data_requests SET state = 'complete', completion_at = now(), updated_at = now() WHERE id = $1`,
+        `UPDATE data_requests
+         SET state = 'complete',
+             completion_at = now(),
+             expires_at = COALESCE(expires_at, now()),
+             updated_at = now()
+         WHERE id = $1`,
         [dataRequestId],
       );
       await client.query(
@@ -645,19 +694,19 @@ export class SafetyService {
          VALUES ($1, 'data_export.downloaded', 'data_request', $2, '{}'::jsonb, $3)`,
         [actor.userId, dataRequestId, requestId ?? null],
       );
-    });
 
-    return {
-      exportedAt: new Date().toISOString(),
-      requestId: dataRequestId,
-      ownerUserId: actor.userId,
-      profile: profileRes.rows[0] ?? null,
-      goals: goalsRes.rows,
-      ownedMissions: missionsRes.rows,
-      privateNotes: notesRes.rows,
-      authoredMessages: messagesRes.rows,
-      focusReflections: reflectionsRes.rows,
-      buddyMemory: memoryRes.rows,
-    };
+      return {
+        exportedAt: new Date().toISOString(),
+        requestId: dataRequestId,
+        ownerUserId: actor.userId,
+        profile: profileRes.rows[0] ?? null,
+        goals: goalsRes.rows,
+        ownedMissions: missionsRes.rows,
+        privateNotes: notesRes.rows,
+        authoredMessages: messagesRes.rows,
+        focusReflections: reflectionsRes.rows,
+        buddyMemory: memoryRes.rows,
+      };
+    });
   }
 }

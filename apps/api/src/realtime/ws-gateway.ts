@@ -12,6 +12,8 @@ import type { DatabaseService } from '../database/database.service.js';
 export const WS_PATH = '/ws/v1';
 const AUTH_TIMEOUT_MS = 5_000;
 const MAX_PAYLOAD_BYTES = 16 * 1024;
+const MAX_CONNECTIONS_PER_USER = 10;
+const MAX_SUBSCRIPTIONS_PER_SOCKET = 50;
 const WS_CLOSE_UNAUTHORIZED = 4001;
 const WS_CLOSE_FORBIDDEN = 4003;
 
@@ -57,7 +59,15 @@ interface AuthUserRow {
   status: string;
 }
 
-const FORBIDDEN_QUERY_PARAMS = new Set(['token', 'access_token', 'auth', 'jwt']);
+const FORBIDDEN_QUERY_PARAMS = new Set([
+  'token',
+  'access_token',
+  'id_token',
+  'session',
+  'bearer',
+  'auth',
+  'jwt',
+]);
 
 function scopeToKey(scope: WsEventScope): string {
   return `${scope.kind}:${scope.id}`;
@@ -139,10 +149,27 @@ export class WsGatewayService implements OnModuleDestroy {
   private readonly clients = new Set<ClientState>();
   private readonly clientsByUser = new Map<string, Set<ClientState>>();
   private readonly clientsByScope = new Map<string, Set<ClientState>>();
+  private readonly revocationEpochs = new Map<string, number>();
   private readonly attachedServers = new WeakSet<HttpServer>();
   private readonly allowedOrigins: Set<string>;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private closed = false;
+
+  private revocationKey(userId: string, scopeKey: string): string {
+    return `${userId}\0${scopeKey}`;
+  }
+
+  private bumpRevocationEpoch(userId: string, scopeKey: string): void {
+    const k = this.revocationKey(userId, scopeKey);
+    const next = (this.revocationEpochs.get(k) ?? 0) + 1;
+    this.revocationEpochs.set(k, next);
+    if (this.revocationEpochs.size > 10_000) {
+      const oldestKey = this.revocationEpochs.keys().next().value;
+      if (typeof oldestKey === 'string') {
+        this.revocationEpochs.delete(oldestKey);
+      }
+    }
+  }
 
   public constructor(
     @Inject(API_ENV) private readonly env: ApiEnv,
@@ -191,11 +218,13 @@ export class WsGatewayService implements OnModuleDestroy {
   }
 
   public revokeUserScope(userId: string, scope: WsEventScope): void {
+    const key = scopeToKey(scope);
+    this.bumpRevocationEpoch(userId, key);
+
     const userClients = this.clientsByUser.get(userId);
     if (!userClients || userClients.size === 0) {
       return;
     }
-    const key = scopeToKey(scope);
     const scopeClients = this.clientsByScope.get(key);
     for (const client of userClients) {
       if (!client.subscriptions.delete(key)) {
@@ -317,6 +346,7 @@ export class WsGatewayService implements OnModuleDestroy {
     }
 
     if (url.pathname !== WS_PATH) {
+      writeHttpRejection(socket, 404, 'Not Found');
       return;
     }
 
@@ -339,6 +369,14 @@ export class WsGatewayService implements OnModuleDestroy {
       preAuthenticatedUserId = await this.verifyActiveUser(cookieToken);
       if (preAuthenticatedUserId === null) {
         writeHttpRejection(socket, 401, 'Unauthorized');
+        return;
+      }
+    }
+
+    if (preAuthenticatedUserId !== null) {
+      const existingCount = this.clientsByUser.get(preAuthenticatedUserId)?.size ?? 0;
+      if (existingCount >= MAX_CONNECTIONS_PER_USER) {
+        writeHttpRejection(socket, 429, 'Too Many Requests');
         return;
       }
     }
@@ -381,7 +419,16 @@ export class WsGatewayService implements OnModuleDestroy {
     });
 
     if (preAuthenticatedUserId !== null) {
-      this.registerAuthenticatedUser(client, preAuthenticatedUserId);
+      if (!this.registerAuthenticatedUser(client, preAuthenticatedUserId)) {
+        sendJson(socket, {
+          type: 'error',
+          code: 'RATE_LIMITED',
+          message: 'Too many active WebSocket connections',
+        });
+        this.cleanupClient(client);
+        socket.close(WS_CLOSE_FORBIDDEN, 'Connection limit exceeded');
+        return;
+      }
       sendJson(socket, { type: 'auth.ok', userId: preAuthenticatedUserId });
     } else {
       client.authTimer = setTimeout(() => {
@@ -457,7 +504,16 @@ export class WsGatewayService implements OnModuleDestroy {
         client.socket.close(WS_CLOSE_UNAUTHORIZED, 'Authentication failed');
         return;
       }
-      this.registerAuthenticatedUser(client, userId);
+      if (!this.registerAuthenticatedUser(client, userId)) {
+        sendJson(client.socket, {
+          type: 'error',
+          code: 'RATE_LIMITED',
+          message: 'Too many active WebSocket connections',
+        });
+        this.cleanupClient(client);
+        client.socket.close(WS_CLOSE_FORBIDDEN, 'Connection limit exceeded');
+        return;
+      }
       sendJson(client.socket, { type: 'auth.ok', userId });
       return;
     }
@@ -486,11 +542,27 @@ export class WsGatewayService implements OnModuleDestroy {
       return;
     }
 
-    const allowed = await this.authorizeScope(client.userId, frame.scope);
-    if (client.socket.readyState !== WebSocket.OPEN || client.userId === null) {
+    const key = scopeToKey(frame.scope);
+    if (!client.subscriptions.has(key) && client.subscriptions.size >= MAX_SUBSCRIPTIONS_PER_SOCKET) {
+      sendJson(client.socket, {
+        type: 'error',
+        code: 'RATE_LIMITED',
+        message: 'Too many active subscriptions on this connection',
+        scope: frame.scope,
+      });
       return;
     }
-    if (!allowed) {
+
+    const userIdAtStart = client.userId;
+    const revEpochKey = this.revocationKey(userIdAtStart, key);
+    const epochBeforeAuth = this.revocationEpochs.get(revEpochKey) ?? 0;
+
+    const allowed = await this.authorizeScope(userIdAtStart, frame.scope);
+    if (client.socket.readyState !== WebSocket.OPEN || client.userId !== userIdAtStart) {
+      return;
+    }
+    const epochAfterAuth = this.revocationEpochs.get(revEpochKey) ?? 0;
+    if (!allowed || epochAfterAuth !== epochBeforeAuth) {
       sendJson(client.socket, {
         type: 'error',
         code: 'FORBIDDEN',
@@ -500,7 +572,6 @@ export class WsGatewayService implements OnModuleDestroy {
       return;
     }
 
-    const key = scopeToKey(frame.scope);
     client.subscriptions.add(key);
     let scopeSet = this.clientsByScope.get(key);
     if (!scopeSet) {
@@ -511,18 +582,22 @@ export class WsGatewayService implements OnModuleDestroy {
     sendJson(client.socket, { type: 'subscribed', scope: frame.scope });
   }
 
-  private registerAuthenticatedUser(client: ClientState, userId: string): void {
+  private registerAuthenticatedUser(client: ClientState, userId: string): boolean {
+    let userSet = this.clientsByUser.get(userId);
+    if (userSet && !userSet.has(client) && userSet.size >= MAX_CONNECTIONS_PER_USER) {
+      return false;
+    }
     if (client.authTimer !== null) {
       clearTimeout(client.authTimer);
       client.authTimer = null;
     }
     client.userId = userId;
-    let userSet = this.clientsByUser.get(userId);
     if (!userSet) {
       userSet = new Set();
       this.clientsByUser.set(userId, userSet);
     }
     userSet.add(client);
+    return true;
   }
 
   private cleanupClient(client: ClientState): void {
@@ -677,10 +752,15 @@ export class WsGatewayService implements OnModuleDestroy {
                SELECT 1 FROM focus_sessions fs
                WHERE fs.id = $1
                  AND (
-                   fs.creator_id = $2
-                   OR EXISTS (
-                     SELECT 1 FROM session_participants sp
-                     WHERE sp.session_id = fs.id AND sp.user_id = $2
+                   (
+                     fs.scope = 'personal'
+                     AND (
+                       fs.creator_id = $2
+                       OR EXISTS (
+                         SELECT 1 FROM session_participants sp
+                         WHERE sp.session_id = fs.id AND sp.user_id = $2
+                       )
+                     )
                    )
                    OR (
                      fs.scope = 'space'

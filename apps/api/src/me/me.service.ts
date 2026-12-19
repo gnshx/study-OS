@@ -22,7 +22,9 @@ import type { QueryResult, QueryResultRow } from 'pg';
 import { AppError } from '../common/app-error.js';
 import { DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
+import { WsGatewayService } from '../realtime/ws-gateway.js';
 import {
+  assertValidIanaTimezone,
   computeOnboardingComplete,
   DEFAULT_PROFILE_TIMEZONE,
   formatLocalTime,
@@ -234,7 +236,10 @@ function mapGoalRow(row: GoalRow): Goal {
 
 @Injectable()
 export class MeService {
-  public constructor(@Inject(DATABASE_SERVICE) private readonly database: DatabaseService) {}
+  public constructor(
+    @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+    @Inject(WsGatewayService) private readonly wsGateway: WsGatewayService,
+  ) {}
 
   private async loadMe(executor: QueryExecutor, userId: string): Promise<MeResponse> {
     const userRes = await executor.query<UserRow>(SELECT_USER_SQL, [userId]);
@@ -328,6 +333,14 @@ export class MeService {
   }
 
   public async updateProfile(userId: string, input: ProfileUpdate): Promise<MeResponse> {
+    if (input.timezone !== undefined) {
+      assertValidIanaTimezone(input.timezone);
+    }
+    if (input.availabilityWindows !== undefined) {
+      for (const window of input.availabilityWindows) {
+        assertValidIanaTimezone(window.timezone);
+      }
+    }
     if (input.languages !== undefined) {
       for (const tag of input.languages) {
         if (!LANGUAGE_TAG_REGEX.test(tag)) {
@@ -345,6 +358,23 @@ export class MeService {
         const existing = existingRes.rows[0];
         if (!existing) {
           throw new AppError(404, 'NOT_FOUND', 'Profile not found');
+        }
+
+        if (input.avatarResourceId !== undefined && input.avatarResourceId !== null) {
+          const avatarRes = await client.query<{ id: string }>(
+            `SELECT id
+             FROM resources
+             WHERE id = $1
+               AND uploader_id = $2
+               AND deleted_at IS NULL
+               AND lifecycle <> 'deleted'
+               AND kind = 'image'
+             LIMIT 1`,
+            [input.avatarResourceId, userId],
+          );
+          if (!avatarRes.rows[0]) {
+            throw new AppError(400, 'BAD_REQUEST', 'Invalid avatar resource reference');
+          }
         }
 
         const setClauses: string[] = [];
@@ -488,6 +518,9 @@ export class MeService {
     userId: string,
     input: PreferencesUpdate,
   ): Promise<PreferencesUpdateResponse> {
+    if (input.timezone !== undefined) {
+      assertValidIanaTimezone(input.timezone);
+    }
     return this.database.withTransaction(async (client) => {
       await client.query(ENSURE_PREFERENCES_SQL, [userId, DEFAULT_PROFILE_TIMEZONE]);
 
@@ -567,7 +600,7 @@ export class MeService {
       throw new AppError(400, 'BAD_REQUEST', 'Explicit confirmation is required');
     }
 
-    return this.database.withTransaction(async (client) => {
+    const dataRequest = await this.database.withTransaction(async (client) => {
       const insertRes = await client.query<DataRequestRow>(
         `INSERT INTO data_requests (user_id, type, state)
          VALUES ($1, $2, 'pending')
@@ -609,5 +642,11 @@ export class MeService {
         expiresAt: row.expires_at ? toIsoString(row.expires_at) : null,
       });
     });
+
+    if (input.type === 'delete') {
+      this.wsGateway.revokeAllForUser(userId);
+    }
+
+    return dataRequest;
   }
 }

@@ -153,7 +153,6 @@ describe.skipIf(!hasDb)('EPIC-09 safety, moderation, appeals, export, and teleme
       await db.query(`DELETE FROM appeals WHERE requester_id = ANY($1::uuid[]) OR reviewer_id = ANY($1::uuid[])`, [ids]);
       await db.query(`DELETE FROM moderation_actions WHERE moderator_id = ANY($1::uuid[])`, [ids]);
       await db.query(`DELETE FROM reports WHERE reporter_id = ANY($1::uuid[]) OR assigned_to = ANY($1::uuid[])`, [ids]);
-      await db.query(`DELETE FROM audit_log WHERE actor_id = ANY($1::uuid[])`, [ids]);
       await db.query(`DELETE FROM data_requests WHERE user_id = ANY($1::uuid[])`, [ids]);
       await db.query(`DELETE FROM analytics_events WHERE subject_pseudonymous = ANY($1::text[])`, [
         ids.map((id) => pseudonymizeSubject(id)),

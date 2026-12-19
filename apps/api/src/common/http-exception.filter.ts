@@ -55,6 +55,61 @@ function extractHttpExceptionMessage(exception: HttpException, status: number): 
   return sanitizeMessage(exception.message, 'Request failed');
 }
 
+function classifyBodyParserError(
+  exception: unknown,
+): { status: number; code: 'PAYLOAD_TOO_LARGE' | 'BAD_REQUEST'; message: string } | null {
+  if (exception === null || typeof exception !== 'object') {
+    return null;
+  }
+  const record = exception as {
+    type?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    name?: unknown;
+  };
+  const errType = typeof record.type === 'string' ? record.type : '';
+  const errStatus =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof record.statusCode === 'number'
+        ? record.statusCode
+        : undefined;
+
+  if (errType === 'entity.too.large' || errStatus === 413 || record.name === 'PayloadTooLargeError') {
+    return {
+      status: HttpStatus.PAYLOAD_TOO_LARGE,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: 'Request payload too large',
+    };
+  }
+
+  if (
+    errType === 'entity.parse.failed' ||
+    (exception instanceof SyntaxError && errStatus === 400)
+  ) {
+    return {
+      status: HttpStatus.BAD_REQUEST,
+      code: 'BAD_REQUEST',
+      message: 'Malformed JSON request body',
+    };
+  }
+
+  if (
+    errStatus === 400 &&
+    (errType === 'charset.unsupported' ||
+      errType === 'encoding.unsupported' ||
+      errType === 'request.aborted')
+  ) {
+    return {
+      status: HttpStatus.BAD_REQUEST,
+      code: 'BAD_REQUEST',
+      message: 'Invalid request body',
+    };
+  }
+
+  return null;
+}
+
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
   public constructor(@Inject(API_LOGGER) private readonly logger: Logger) {}
@@ -115,19 +170,31 @@ export class HttpExceptionFilter implements ExceptionFilter {
         },
       });
     } else {
-      const errorName = exception instanceof Error ? exception.name : typeof exception;
-      this.logger.error('unhandled_http_exception', {
-        requestId,
-        status,
-        errorName,
-      });
-      envelope = ErrorEnvelopeSchema.parse({
-        error: {
-          code: 'INTERNAL_ERROR',
-          message: GENERIC_SERVER_ERROR_MESSAGE,
+      const parserError = classifyBodyParserError(exception);
+      if (parserError !== null) {
+        status = parserError.status;
+        envelope = ErrorEnvelopeSchema.parse({
+          error: {
+            code: parserError.code,
+            message: parserError.message,
+            requestId,
+          },
+        });
+      } else {
+        const errorName = exception instanceof Error ? exception.name : typeof exception;
+        this.logger.error('unhandled_http_exception', {
           requestId,
-        },
-      });
+          status,
+          errorName,
+        });
+        envelope = ErrorEnvelopeSchema.parse({
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: GENERIC_SERVER_ERROR_MESSAGE,
+            requestId,
+          },
+        });
+      }
     }
 
     if (status >= 500 && exception instanceof AppError) {

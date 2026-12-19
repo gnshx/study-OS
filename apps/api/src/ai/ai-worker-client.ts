@@ -225,6 +225,7 @@ export class AiWorkerClient implements AiWorkerClientLike {
     try {
       res = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Service-Token': this.serviceToken,

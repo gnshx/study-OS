@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   type FocusCompletionSelfReport,
@@ -13,6 +14,8 @@ import type { PoolClient } from 'pg';
 import { AppError } from '../common/app-error.js';
 import { DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
+import { WsGatewayService } from '../realtime/ws-gateway.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
 import {
   applyFocusAction,
   computeExpiredTransition,
@@ -152,7 +155,31 @@ function mapParticipantRow(row: FocusParticipantRow): FocusParticipantView {
 
 @Injectable()
 export class FocusService {
-  public constructor(@Inject(DATABASE_SERVICE) private readonly database: DatabaseService) {}
+  public constructor(
+    @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+    @Inject(WsGatewayService) private readonly wsGateway: WsGatewayService,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
+  ) {}
+
+  private broadcastSessionUpdated(
+    row: Pick<FocusSessionRow, 'id' | 'state' | 'version'>,
+    eventType: string,
+    occurredAt: string,
+  ): void {
+    this.wsGateway.broadcastEvent({
+      type: 'session.updated',
+      eventId: randomUUID(),
+      scope: { kind: 'session', id: row.id },
+      version: row.version,
+      occurredAt,
+      payload: {
+        sessionId: row.id,
+        state: row.state,
+        version: row.version,
+        eventType,
+      },
+    });
+  }
 
   public async listSessions(
     actorId: string,
@@ -166,11 +193,53 @@ export class FocusService {
               fs.state, fs.planned_start_at, fs.duration_seconds, fs.started_at, fs.running_since,
               fs.accumulated_seconds, fs.finished_at, fs.version, fs.created_at, fs.updated_at
        FROM focus_sessions fs
-       WHERE fs.creator_id = $1
-          OR EXISTS (
-            SELECT 1 FROM session_participants sp
-            WHERE sp.session_id = fs.id AND sp.user_id = $1
-          )
+       WHERE (
+         fs.creator_id = $1
+         OR EXISTS (
+           SELECT 1 FROM session_participants sp
+           WHERE sp.session_id = fs.id AND sp.user_id = $1
+         )
+       )
+       AND (
+         fs.scope = 'personal'
+         OR (
+           fs.scope = 'space'
+           AND fs.space_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM space_members sm
+             WHERE sm.space_id = fs.space_id AND sm.user_id = $1 AND sm.status = 'active'
+           )
+         )
+         OR (
+           fs.scope = 'mission'
+           AND fs.mission_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM missions m
+             WHERE m.id = fs.mission_id
+               AND (
+                 (m.scope = 'personal' AND (
+                   m.owner_id = $1 OR EXISTS (
+                     SELECT 1 FROM mission_members mm
+                     WHERE mm.mission_id = m.id AND mm.user_id = $1 AND mm.status = 'active'
+                   )
+                 ))
+                 OR (
+                   m.scope = 'space'
+                   AND EXISTS (
+                     SELECT 1 FROM space_members sm
+                     WHERE sm.space_id = m.space_id AND sm.user_id = $1 AND sm.status = 'active'
+                   )
+                   AND (
+                     m.owner_id = $1 OR EXISTS (
+                       SELECT 1 FROM mission_members mm
+                       WHERE mm.mission_id = m.id AND mm.user_id = $1 AND mm.status = 'active'
+                     )
+                   )
+                 )
+               )
+           )
+         )
+       )
        ORDER BY fs.planned_start_at DESC, fs.created_at DESC`,
       [actorId],
     );
@@ -279,10 +348,19 @@ export class FocusService {
                             WHERE mm.mission_id = m.id AND mm.user_id = $2 AND mm.status = 'active'
                           )
                         ))
-                        OR (m.scope = 'space' AND EXISTS (
-                          SELECT 1 FROM space_members sm
-                          WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
-                        ))
+                        OR (
+                          m.scope = 'space'
+                          AND EXISTS (
+                            SELECT 1 FROM space_members sm
+                            WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
+                          )
+                          AND (
+                            m.owner_id = $2 OR EXISTS (
+                              SELECT 1 FROM mission_members mm
+                              WHERE mm.mission_id = m.id AND mm.user_id = $2 AND mm.status = 'active'
+                            )
+                          )
+                        )
                       )
                   ))
                 ) AS has_scope_access
@@ -295,7 +373,12 @@ export class FocusService {
       let row: FocusSessionRow | undefined = locked.rows[0];
       const isParticipant = locked.rows[0]?.is_participant ?? false;
       const hasScopeAccess = locked.rows[0]?.has_scope_access ?? false;
-      if (!row || (row.creator_id !== actorId && !isParticipant && !hasScopeAccess)) {
+      const allowed =
+        row !== undefined &&
+        (row.scope === 'personal'
+          ? row.creator_id === actorId || isParticipant
+          : hasScopeAccess);
+      if (!row || !allowed) {
         throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
       }
 
@@ -333,8 +416,8 @@ export class FocusService {
       async (
         client,
       ): Promise<
-        | { kind: 'ok'; session: FocusSession }
-        | { kind: 'expired'; currentVersion: number; expectedMatched: boolean }
+        | { kind: 'ok'; session: FocusSession; eventType: string; completed: boolean }
+        | { kind: 'expired'; updatedRow: FocusSessionRow; currentVersion: number; expectedMatched: boolean; finishedAt: string }
       > => {
         const locked = await client.query<FocusSessionRow & { is_participant: boolean }>(
           `SELECT fs.id, fs.creator_id, fs.scope, fs.space_id, fs.mission_id, fs.title, fs.goal,
@@ -367,8 +450,10 @@ export class FocusService {
           const updatedRow = await this.persistExpiredTransition(client, row, expired);
           return {
             kind: 'expired',
+            updatedRow,
             currentVersion: updatedRow.version,
             expectedMatched: row.version === input.expectedVersion,
+            finishedAt: expired.finishedAt ?? nowIso,
           };
         }
 
@@ -434,11 +519,17 @@ export class FocusService {
         return {
           kind: 'ok',
           session: mapFocusSessionRow(updatedRow, nowIso),
+          eventType: transition.eventType,
+          completed: transition.nextState === 'completed',
         };
       },
     );
 
     if (outcome.kind === 'expired') {
+      this.broadcastSessionUpdated(outcome.updatedRow, 'expired', outcome.finishedAt);
+      await this.telemetry
+        .recordEvent(actorId, 'focus_completed', { scope: outcome.updatedRow.scope })
+        .catch(() => {});
       if (!outcome.expectedMatched) {
         throw new AppError(409, 'VERSION_CONFLICT', 'Focus session expired and version changed', {
           currentVersion: outcome.currentVersion,
@@ -451,6 +542,12 @@ export class FocusService {
       });
     }
 
+    this.broadcastSessionUpdated(outcome.session, outcome.eventType, nowIso);
+    if (outcome.completed) {
+      await this.telemetry
+        .recordEvent(actorId, 'focus_completed', { scope: outcome.session.scope })
+        .catch(() => {});
+    }
     return outcome.session;
   }
 
@@ -462,13 +559,46 @@ export class FocusService {
     const access = await this.database.query<{
       id: string;
       creator_id: string;
+      scope: 'personal' | 'space' | 'mission';
       is_participant: boolean;
+      has_scope_access: boolean;
     }>(
-      `SELECT fs.id, fs.creator_id,
+      `SELECT fs.id, fs.creator_id, fs.scope,
               EXISTS (
                 SELECT 1 FROM session_participants sp
                 WHERE sp.session_id = fs.id AND sp.user_id = $2
-              ) AS is_participant
+              ) AS is_participant,
+              (
+                (fs.scope = 'space' AND fs.space_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM space_members sm
+                  WHERE sm.space_id = fs.space_id AND sm.user_id = $2 AND sm.status = 'active'
+                ))
+                OR (fs.scope = 'mission' AND fs.mission_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM missions m
+                  WHERE m.id = fs.mission_id
+                    AND (
+                      (m.scope = 'personal' AND (
+                        m.owner_id = $2 OR EXISTS (
+                          SELECT 1 FROM mission_members mm
+                          WHERE mm.mission_id = m.id AND mm.user_id = $2 AND mm.status = 'active'
+                        )
+                      ))
+                      OR (
+                        m.scope = 'space'
+                        AND EXISTS (
+                          SELECT 1 FROM space_members sm
+                          WHERE sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
+                        )
+                        AND (
+                          m.owner_id = $2 OR EXISTS (
+                            SELECT 1 FROM mission_members mm
+                            WHERE mm.mission_id = m.id AND mm.user_id = $2 AND mm.status = 'active'
+                          )
+                        )
+                      )
+                    )
+                ))
+              ) AS has_scope_access
        FROM focus_sessions fs
        WHERE fs.id = $1
        LIMIT 1`,
@@ -476,7 +606,12 @@ export class FocusService {
     );
 
     const row = access.rows[0];
-    if (!row || (row.creator_id !== actorId && !row.is_participant)) {
+    const allowed =
+      row !== undefined &&
+      (row.scope === 'personal'
+        ? row.creator_id === actorId || row.is_participant
+        : row.is_participant && row.has_scope_access);
+    if (!row || !allowed) {
       throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
     }
 
@@ -605,7 +740,7 @@ export class FocusService {
     sessionId: string,
     nowMs: number,
   ): Promise<FocusSessionRow | null> {
-    return this.database.withTransaction(async (client) => {
+    const outcome = await this.database.withTransaction(async (client) => {
       const locked = await client.query<FocusSessionRow>(
         `SELECT id, creator_id, scope, space_id, mission_id, title, goal, state,
                 planned_start_at, duration_seconds, started_at, running_since,
@@ -621,10 +756,24 @@ export class FocusService {
       }
       const expired = computeExpiredTransition(toSnapshot(row), nowMs);
       if (expired === null) {
-        return row;
+        return { row, expiredAt: null as string | null };
       }
-      return this.persistExpiredTransition(client, row, expired);
+      const updated = await this.persistExpiredTransition(client, row, expired);
+      return { row: updated, expiredAt: expired.finishedAt };
     });
+
+    if (outcome === null) {
+      return null;
+    }
+    if (outcome.expiredAt !== null) {
+      this.broadcastSessionUpdated(outcome.row, 'expired', outcome.expiredAt);
+      if (outcome.row.creator_id) {
+        await this.telemetry
+          .recordEvent(outcome.row.creator_id, 'focus_completed', { scope: outcome.row.scope })
+          .catch(() => {});
+      }
+    }
+    return outcome.row;
   }
 
   private async persistExpiredTransition(

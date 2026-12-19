@@ -18,6 +18,7 @@ import { AppError } from '../common/app-error.js';
 import { AI_WORKER_CLIENT, DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
 import { type AiWorkerClientLike, EXPECTED_EMBEDDING_DIM } from './ai-worker-client.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
 import {
   ABSTENTION_MESSAGE,
   buildExtractiveAnswer,
@@ -35,6 +36,8 @@ export const DAILY_AI_QUERY_LIMIT = 20;
 export const AI_QUERY_RESERVE_UNITS = 10;
 export const AI_ANSWER_MODEL_ID = 'extractive-local-v1';
 export const AI_ANSWER_PROMPT_VERSION = 'extractive-v1';
+export const UNAVAILABLE_ANSWER_PLACEHOLDER =
+  'This answer is unavailable because one or more cited sources have been removed or are no longer accessible.';
 
 // DB check constraint limits notebooks.title to 160 chars (contract allows 200).
 export const NotebookCreateApiSchema = NotebookCreateSchema.refine(
@@ -92,7 +95,7 @@ export interface NotebookDetail extends NotebookView {
 
 export interface ThreadCitationView {
   ordinal: number;
-  resourceId: string;
+  resourceId: string | null;
   versionId: string;
   chunkId: string;
   pageStart: number | null;
@@ -246,6 +249,7 @@ export class AiService {
   public constructor(
     @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
     @Inject(AI_WORKER_CLIENT) private readonly aiWorkerClient: AiWorkerClientLike,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
   ) {}
 
   public async listNotebooks(actorId: string): Promise<{ data: NotebookView[] }> {
@@ -504,7 +508,7 @@ export class AiService {
               c.ordinal,
               c.chunk_id,
               c.version_id,
-              r.id AS resource_id,
+              COALESCE(r.id, rv.resource_id) AS resource_id,
               rc.page_start,
               rc.page_end,
               rc.text AS chunk_text,
@@ -547,6 +551,7 @@ export class AiService {
     }
 
     const citationsByMessage = new Map<string, ThreadCitationView[]>();
+    const hasUnavailableCitation = new Set<string>();
     for (const row of citationsRes.rows) {
       const list = citationsByMessage.get(row.message_id) ?? [];
       if (Boolean(row.is_available) && row.resource_id !== null && row.chunk_text !== null) {
@@ -567,9 +572,10 @@ export class AiService {
           citationUnavailable: false,
         });
       } else {
+        hasUnavailableCitation.add(row.message_id);
         list.push({
           ordinal: row.ordinal,
-          resourceId: row.resource_id ?? row.version_id,
+          resourceId: row.resource_id,
           versionId: row.version_id,
           chunkId: row.chunk_id,
           pageStart: null,
@@ -585,7 +591,10 @@ export class AiService {
         id: msg.id,
         threadId: msg.thread_id,
         role: msg.role,
-        content: msg.content,
+        content:
+          msg.role === 'assistant' && hasUnavailableCitation.has(msg.id)
+            ? UNAVAILABLE_ANSWER_PLACEHOLDER
+            : msg.content,
         answerStatus: msg.answer_status,
         modelId: msg.model_id,
         jobId: msg.job_id,
@@ -865,6 +874,13 @@ export class AiService {
 
         return msgId;
       });
+
+      await this.telemetry
+        .recordEvent(
+          actorId,
+          validated.status === 'grounded' ? 'answer_grounded' : 'answer_abstained',
+        )
+        .catch(() => {});
 
       return {
         ...validated,

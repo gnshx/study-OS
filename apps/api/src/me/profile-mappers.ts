@@ -1,3 +1,4 @@
+import { AppError } from '../common/app-error.js';
 import type { ApiEnv } from '@studyos/config';
 import {
   type DeclaredLevel,
@@ -232,4 +233,12 @@ export function getPgErrorCode(error: unknown): string | undefined {
     return error.code;
   }
   return undefined;
+}
+
+export function assertValidIanaTimezone(timezone: string): void {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+  } catch {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Invalid IANA timezone', { timezone });
+  }
 }

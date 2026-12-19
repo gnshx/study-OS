@@ -541,7 +541,7 @@ describeDb('EPIC-07 & EPIC-08 PostgreSQL integration tests', () => {
       body: JSON.stringify({
         fileName: `${title}.pdf`,
         mime: 'application/pdf',
-        declaredSizeBytes: Math.min(Math.max(1, pdfBytes.byteLength), 1024 * 1024),
+        declaredSizeBytes: Math.max(1, pdfBytes.byteLength),
         scope,
         spaceId,
         title,
@@ -648,10 +648,27 @@ describeDb('EPIC-07 & EPIC-08 PostgreSQL integration tests', () => {
     });
     expect(tooBigReq.status).toBe(400);
 
-    const oversizeInit = await uploadAndIngestPdf(
-      alice.headers,
-      'ActualOversize',
+    const oversizeInitRes = await fetch(`${baseUrl}/api/v1/resources/uploads`, {
+      method: 'POST',
+      headers: alice.headers,
+      body: JSON.stringify({
+        fileName: 'ActualOversize.pdf',
+        mime: 'application/pdf',
+        declaredSizeBytes: 1024 * 1024,
+        scope: 'personal',
+        spaceId: null,
+        title: 'ActualOversize',
+      }),
+    });
+    expect(oversizeInitRes.status).toBe(201);
+    const oversizeInit = (await oversizeInitRes.json()) as {
+      resource: { id: string };
+      versionId: string;
+    };
+    await storage.putObjectBytes(
+      `quarantine/${oversizeInit.resource.id}/${oversizeInit.versionId}.pdf`,
       Buffer.alloc(20 * 1024 * 1024 + 10, 0x25),
+      'application/pdf',
     );
     const oversizeComplete = await fetch(
       `${baseUrl}/api/v1/resources/${oversizeInit.resource.id}/complete-upload`,
@@ -989,6 +1006,7 @@ describeDb('EPIC-07 & EPIC-08 PostgreSQL integration tests', () => {
     const history = (await historyRes.json()) as {
       data: Array<{
         role: string;
+        content: string;
         citations: Array<{ citationUnavailable: boolean; excerpt?: string }>;
       }>;
     };
@@ -996,6 +1014,7 @@ describeDb('EPIC-07 & EPIC-08 PostgreSQL integration tests', () => {
     expect(groundedMsg).toBeDefined();
     expect(groundedMsg!.citations[0]!.citationUnavailable).toBe(true);
     expect(groundedMsg!.citations[0]!.excerpt).toBeUndefined();
+    expect(groundedMsg!.content).not.toContain('ALPHA-SECRET-771');
 
     // Daily quota enforcement: user C makes 20 queries, #21 returns 429 RATE_LIMITED
     const charlie = await createAuthUser('charlie-quota');

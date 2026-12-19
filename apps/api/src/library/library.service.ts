@@ -22,6 +22,7 @@ import { computeSha256Hex, formatVectorLiteral } from '../ai/rag-utils.js';
 import { AppError } from '../common/app-error.js';
 import { AI_WORKER_CLIENT, DATABASE_SERVICE, STORAGE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
 import {
   DEFAULT_READ_URL_TTL_SECONDS,
   DEFAULT_UPLOAD_URL_TTL_SECONDS,
@@ -233,6 +234,7 @@ export class LibraryService {
     @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
     @Inject(STORAGE_SERVICE) private readonly storage: StorageAdapter,
     @Inject(AI_WORKER_CLIENT) private readonly aiWorkerClient: AiWorkerClientLike,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
   ) {}
 
   public async initUpload(
@@ -295,6 +297,7 @@ export class LibraryService {
     actorId: string,
     resourceId: string,
   ): Promise<CompleteUploadResponse> {
+    const jobId = randomUUID();
     const context = await this.database.withTransaction(async (client) => {
       const resource = await this.fetchResourceWithAccessForUpdate(client, resourceId, actorId);
       if (!resource || !canReadResource(resource, actorId) || resource.uploader_id !== actorId) {
@@ -322,84 +325,22 @@ export class LibraryService {
         throw new AppError(422, 'INVALID_STATE', 'Resource version is not awaiting upload');
       }
 
-      return { resource, version };
-    });
-
-    let bytes: Buffer;
-    try {
-      bytes = await this.storage.getObjectBytes(context.version.storage_key!, MAX_PDF_BYTES);
-    } catch (error) {
-      if (error instanceof AppError && error.status === 413) {
-        await this.markUploadRejected(
-          actorId,
-          context.resource.id,
-          context.version.id,
-          null,
-          null,
-          'FILE_TOO_LARGE',
-        );
-      }
-      throw error;
-    }
-
-    if (bytes.byteLength === 0) {
-      await this.markUploadRejected(
-        actorId,
-        context.resource.id,
-        context.version.id,
-        0,
-        computeSha256Hex(bytes),
-        'EMPTY_FILE',
-      );
-      throw new AppError(422, 'INVALID_STATE', 'Uploaded file is empty', {
-        errorCode: 'EMPTY_FILE',
-      });
-    }
-
-    const sha256 = computeSha256Hex(bytes);
-
-    if (
-      bytes.byteLength < PDF_MAGIC_BYTES.byteLength ||
-      !bytes.subarray(0, PDF_MAGIC_BYTES.byteLength).equals(PDF_MAGIC_BYTES)
-    ) {
-      await this.markUploadRejected(
-        actorId,
-        context.resource.id,
-        context.version.id,
-        bytes.byteLength,
-        sha256,
-        'INVALID_PDF_MAGIC',
-      );
-      throw new AppError(422, 'INVALID_STATE', 'Uploaded file does not have a valid PDF header', {
-        errorCode: 'INVALID_PDF_MAGIC',
-      });
-    }
-
-    const jobId = randomUUID();
-    await this.database.withTransaction(async (client) => {
-      await client.query(
+      // Atomically claim the upload inside the first transaction to block concurrent duplicates.
+      const claimRes = await client.query<{ id: string }>(
         `UPDATE resources
          SET lifecycle = 'scanning', updated_at = now()
-         WHERE id = $1`,
-        [context.resource.id],
+         WHERE id = $1 AND lifecycle = 'pending_upload' AND deleted_at IS NULL
+         RETURNING id`,
+        [resource.id],
       );
+      if (!claimRes.rows[0]) {
+        throw new AppError(409, 'CONFLICT', 'Resource upload is already being processed');
+      }
       await client.query(
         `UPDATE resource_versions
-         SET state = 'scanning', size_bytes = $2, sha256 = $3, updated_at = now()
-         WHERE id = $1`,
-        [context.version.id, bytes.byteLength, sha256],
-      );
-      await client.query(
-        `UPDATE resources
-         SET lifecycle = 'processing', updated_at = now()
-         WHERE id = $1`,
-        [context.resource.id],
-      );
-      await client.query(
-        `UPDATE resource_versions
-         SET state = 'processing', updated_at = now()
-         WHERE id = $1`,
-        [context.version.id],
+         SET state = 'scanning', updated_at = now()
+         WHERE id = $1 AND state = 'pending_upload'`,
+        [version.id],
       );
       await client.query(
         `INSERT INTO jobs (
@@ -408,8 +349,96 @@ export class LibraryService {
         [
           jobId,
           actorId,
-          JSON.stringify({ resourceId: context.resource.id, versionId: context.version.id }),
+          JSON.stringify({ resourceId: resource.id, versionId: version.id }),
         ],
+      );
+
+      return { resource, version };
+    });
+
+    const storageKey = context.version.storage_key!;
+    let bytes: Buffer;
+    try {
+      bytes = await this.storage.getObjectBytes(storageKey, MAX_PDF_BYTES);
+    } catch (error) {
+      if (error instanceof AppError && error.status === 413) {
+        await this.markJobAndUploadRejected(
+          jobId,
+          context.resource.id,
+          context.version.id,
+          'FILE_TOO_LARGE',
+        );
+        await this.storage.deleteObject(storageKey).catch(() => {});
+      } else {
+        await this.revertUploadAfterWorkerOutage(jobId, context.resource.id, context.version.id);
+      }
+      throw error;
+    }
+
+    if (bytes.byteLength === 0) {
+      await this.markJobAndUploadRejected(
+        jobId,
+        context.resource.id,
+        context.version.id,
+        'EMPTY_FILE',
+        0,
+        computeSha256Hex(bytes),
+      );
+      await this.storage.deleteObject(storageKey).catch(() => {});
+      throw new AppError(422, 'INVALID_STATE', 'Uploaded file is empty', {
+        errorCode: 'EMPTY_FILE',
+      });
+    }
+
+    const sha256 = computeSha256Hex(bytes);
+    const declaredSizeBytes = Number(context.version.size_bytes);
+    if (bytes.byteLength !== declaredSizeBytes) {
+      await this.markJobAndUploadRejected(
+        jobId,
+        context.resource.id,
+        context.version.id,
+        'SIZE_MISMATCH',
+        bytes.byteLength,
+        sha256,
+      );
+      await this.storage.deleteObject(storageKey).catch(() => {});
+      throw new AppError(422, 'INVALID_STATE', 'Uploaded file size does not match declaredSizeBytes', {
+        errorCode: 'SIZE_MISMATCH',
+        declaredSizeBytes,
+        actualSizeBytes: bytes.byteLength,
+      });
+    }
+
+    if (
+      bytes.byteLength < PDF_MAGIC_BYTES.byteLength ||
+      !bytes.subarray(0, PDF_MAGIC_BYTES.byteLength).equals(PDF_MAGIC_BYTES)
+    ) {
+      await this.markJobAndUploadRejected(
+        jobId,
+        context.resource.id,
+        context.version.id,
+        'INVALID_PDF_MAGIC',
+        bytes.byteLength,
+        sha256,
+      );
+      await this.storage.deleteObject(storageKey).catch(() => {});
+      throw new AppError(422, 'INVALID_STATE', 'Uploaded file does not have a valid PDF header', {
+        errorCode: 'INVALID_PDF_MAGIC',
+      });
+    }
+
+    await this.database.withTransaction(async (client) => {
+      await client.query(
+        `UPDATE resources
+         SET lifecycle = 'processing', updated_at = now()
+         WHERE id = $1 AND deleted_at IS NULL AND lifecycle = 'scanning'`,
+        [context.resource.id],
+      );
+      await client.query(
+        `UPDATE resource_versions
+         SET state = 'processing', size_bytes = $2, sha256 = $3, updated_at = now()
+         WHERE id = $1 AND state = 'scanning'`,
+        [context.version.id, bytes.byteLength, sha256],
       );
     });
 
@@ -424,7 +453,10 @@ export class LibraryService {
           context.resource.id,
           context.version.id,
           error.code,
+          bytes.byteLength,
+          sha256,
         );
+        await this.storage.deleteObject(storageKey).catch(() => {});
         throw new AppError(
           error.httpStatus === 413 ? 413 : 422,
           error.httpStatus === 413 ? 'PAYLOAD_TOO_LARGE' : 'INVALID_STATE',
@@ -459,6 +491,20 @@ export class LibraryService {
     }
 
     const persisted = await this.database.withTransaction(async (client) => {
+      const liveCheck = await client.query<{ id: string; deleted_at: Date | string | null; lifecycle: string }>(
+        `SELECT id, deleted_at, lifecycle FROM resources WHERE id = $1 FOR UPDATE`,
+        [context.resource.id],
+      );
+      const liveRow = liveCheck.rows[0];
+      if (!liveRow || liveRow.deleted_at !== null || liveRow.lifecycle === 'deleted') {
+        await client.query(
+          `UPDATE jobs SET state = 'failed', error_code = 'RESOURCE_DELETED', finished_at = now(), updated_at = now()
+           WHERE id = $1`,
+          [jobId],
+        );
+        return null;
+      }
+
       for (let i = 0; i < parsed.chunks.length; i += 1) {
         const chunk = parsed.chunks[i]!;
         const vector = allVectors[i]!;
@@ -492,14 +538,14 @@ export class LibraryService {
              page_count = $4,
              extraction_model = $5,
              updated_at = now()
-         WHERE id = $1
+         WHERE id = $1 AND state <> 'deleted'
          RETURNING id, resource_id, version_num, storage_key, mime, size_bytes, sha256,
                    state, page_count, extraction_model, created_at, updated_at`,
         [context.version.id, bytes.byteLength, sha256, parsed.pageCount, embeddingModelId],
       );
       const updatedVersion = verUpdate.rows[0];
       if (!updatedVersion) {
-        throw new AppError(500, 'INTERNAL_ERROR', 'Failed to finalize resource version');
+        throw new AppError(409, 'CONFLICT', 'Resource was deleted during upload processing');
       }
 
       const resUpdate = await client.query<ResourceRow>(
@@ -507,14 +553,14 @@ export class LibraryService {
          SET lifecycle = 'ready',
              current_version_id = $2,
              updated_at = now()
-         WHERE id = $1
+         WHERE id = $1 AND deleted_at IS NULL AND lifecycle <> 'deleted'
          RETURNING id, uploader_id, scope, space_id, source_provenance_resource_id, title, kind,
                    source_url, lifecycle, current_version_id, deleted_at, created_at, updated_at`,
         [context.resource.id, context.version.id],
       );
       const updatedResource = resUpdate.rows[0];
       if (!updatedResource) {
-        throw new AppError(500, 'INTERNAL_ERROR', 'Failed to finalize resource');
+        throw new AppError(409, 'CONFLICT', 'Resource was deleted during upload processing');
       }
 
       await client.query(
@@ -547,6 +593,14 @@ export class LibraryService {
       };
     });
 
+    if (persisted === null) {
+      await this.storage.deleteObject(storageKey).catch(() => {});
+      throw new AppError(409, 'CONFLICT', 'Resource was deleted during upload processing');
+    }
+
+    await this.telemetry
+      .recordEvent(actorId, 'resource_ready', { scope: persisted.resource.scope })
+      .catch(() => {});
     return persisted;
   }
 
@@ -851,7 +905,7 @@ export class LibraryService {
     actorId: string,
     resourceId: string,
   ): Promise<{ id: string; lifecycle: 'deleted'; deletedAt: string }> {
-    return this.database.withTransaction(async (client) => {
+    const outcome = await this.database.withTransaction(async (client) => {
       const resource = await this.fetchResourceWithAccessForUpdate(client, resourceId, actorId);
       if (!resource || !canReadResource(resource, actorId)) {
         throw new AppError(404, 'NOT_FOUND', 'Resource not found');
@@ -867,6 +921,11 @@ export class LibraryService {
       if (!isUploader && !isSpacePrivileged) {
         throw new AppError(403, 'FORBIDDEN', 'Only the uploader or a space moderator can delete this resource');
       }
+
+      const keysRes = await client.query<{ storage_key: string | null }>(
+        `SELECT storage_key FROM resource_versions WHERE resource_id = $1 AND storage_key IS NOT NULL`,
+        [resourceId],
+      );
 
       const updated = await client.query<{ id: string; deleted_at: Date | string }>(
         `UPDATE resources
@@ -893,11 +952,22 @@ export class LibraryService {
 
       const deletedRow = updated.rows[0]!;
       return {
-        id: deletedRow.id,
-        lifecycle: 'deleted',
-        deletedAt: toIso(deletedRow.deleted_at),
+        response: {
+          id: deletedRow.id,
+          lifecycle: 'deleted' as const,
+          deletedAt: toIso(deletedRow.deleted_at),
+        },
+        storageKeys: keysRes.rows
+          .map((row) => row.storage_key)
+          .filter((key): key is string => typeof key === 'string' && key.length > 0),
       };
     });
+
+    for (const storageKey of outcome.storageKeys) {
+      await this.storage.deleteObject(storageKey).catch(() => {});
+    }
+
+    return outcome.response;
   }
 
   public async listNotes(
@@ -1063,19 +1133,19 @@ export class LibraryService {
     return { ...row, is_active_space_member: Boolean(row.is_active_space_member) };
   }
 
-  private async markUploadRejected(
-    actorId: string,
+  private async markJobAndUploadRejected(
+    jobId: string,
     resourceId: string,
     versionId: string,
-    sizeBytes: number | null,
-    sha256: string | null,
     errorCode: string,
+    sizeBytes?: number | null,
+    sha256?: string | null,
   ): Promise<void> {
     await this.database.withTransaction(async (client) => {
       await client.query(
         `UPDATE resources
          SET lifecycle = 'rejected', updated_at = now()
-         WHERE id = $1`,
+         WHERE id = $1 AND deleted_at IS NULL AND lifecycle <> 'deleted'`,
         [resourceId],
       );
       await client.query(
@@ -1084,32 +1154,8 @@ export class LibraryService {
              size_bytes = COALESCE($2, size_bytes),
              sha256 = COALESCE($3, sha256),
              updated_at = now()
-         WHERE id = $1`,
-        [versionId, sizeBytes, sha256],
-      );
-      await client.query(
-        `INSERT INTO jobs (
-           type, requested_by, input_refs, state, attempt, max_attempts, error_code, finished_at
-         ) VALUES ('ingest', $1, $2::jsonb, 'failed', 1, 3, $3, now())`,
-        [actorId, JSON.stringify({ resourceId, versionId }), errorCode],
-      );
-    });
-  }
-
-  private async markJobAndUploadRejected(
-    jobId: string,
-    resourceId: string,
-    versionId: string,
-    errorCode: string,
-  ): Promise<void> {
-    await this.database.withTransaction(async (client) => {
-      await client.query(
-        `UPDATE resources SET lifecycle = 'rejected', updated_at = now() WHERE id = $1`,
-        [resourceId],
-      );
-      await client.query(
-        `UPDATE resource_versions SET state = 'rejected', updated_at = now() WHERE id = $1`,
-        [versionId],
+         WHERE id = $1 AND state <> 'deleted'`,
+        [versionId, sizeBytes ?? null, sha256 ?? null],
       );
       await client.query(
         `UPDATE jobs SET state = 'failed', error_code = $2, finished_at = now(), updated_at = now() WHERE id = $1`,
@@ -1125,11 +1171,15 @@ export class LibraryService {
   ): Promise<void> {
     await this.database.withTransaction(async (client) => {
       await client.query(
-        `UPDATE resources SET lifecycle = 'pending_upload', updated_at = now() WHERE id = $1`,
+        `UPDATE resources
+         SET lifecycle = 'pending_upload', updated_at = now()
+         WHERE id = $1 AND deleted_at IS NULL AND lifecycle IN ('scanning', 'processing')`,
         [resourceId],
       );
       await client.query(
-        `UPDATE resource_versions SET state = 'pending_upload', updated_at = now() WHERE id = $1`,
+        `UPDATE resource_versions
+         SET state = 'pending_upload', updated_at = now()
+         WHERE id = $1 AND state IN ('scanning', 'processing')`,
         [versionId],
       );
       await client.query(

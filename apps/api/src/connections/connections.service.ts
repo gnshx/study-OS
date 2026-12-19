@@ -25,11 +25,18 @@ import {
 } from '../me/profile-mappers.js';
 import { toPublicProfileProjection } from '../me/public-profile.js';
 import { WsGatewayService } from '../realtime/ws-gateway.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
 import {
   computeExplainableMatch,
   type MatchAvailabilityWindow,
   type MatchProfileInput,
 } from './matching.js';
+
+const CONNECTION_REOPEN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
+}
 
 export interface ConnectionPeerSummary {
   userId: string;
@@ -150,6 +157,7 @@ export class ConnectionsService {
   public constructor(
     @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
     @Inject(WsGatewayService) private readonly wsGateway: WsGatewayService,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
   ) {}
 
   public async discoverProfiles(
@@ -199,11 +207,11 @@ export class ConnectionsService {
       conditions.push(`p.style = $${params.length}`);
     }
     if (query.language) {
-      params.push(query.language.trim().toLowerCase());
+      params.push(escapeLikePattern(query.language.trim().toLowerCase()));
       conditions.push(
         `EXISTS (
            SELECT 1 FROM profile_languages pl
-           WHERE pl.user_id = u.id AND lower(pl.language_tag) LIKE $${params.length} || '%'
+           WHERE pl.user_id = u.id AND lower(pl.language_tag) LIKE $${params.length} || '%' ESCAPE '\\'
          )`,
       );
     }
@@ -452,6 +460,11 @@ export class ConnectionsService {
     const [lowId, highId] = orderPair(actorId, input.targetUserId);
 
     return this.database.withTransaction(async (client) => {
+      // Serialize bilateral connection requests and blocks on the ordered user pair.
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `${lowId}:${highId}`,
+      ]);
+
       const targetRes = await client.query<{ id: string; status: string; blocked: boolean }>(
         `SELECT u.id, u.status,
                 EXISTS (
@@ -483,6 +496,14 @@ export class ConnectionsService {
         if (existing.status === 'pending' || existing.status === 'accepted') {
           return mapConnectionRow(existing);
         }
+        const updatedAtMs = new Date(existing.updated_at).getTime();
+        if (Number.isFinite(updatedAtMs) && Date.now() - updatedAtMs < CONNECTION_REOPEN_COOLDOWN_MS) {
+          throw new AppError(
+            429,
+            'RATE_LIMITED',
+            'Please wait 24 hours before sending another request to this learner',
+          );
+        }
         const reopened = await client.query<ConnectionRow>(
           `UPDATE connections
            SET requester_id = $2,
@@ -509,11 +530,26 @@ export class ConnectionsService {
       const inserted = await client.query<ConnectionRow>(
         `INSERT INTO connections (user_low_id, user_high_id, requester_id, intro_note, status, version)
          VALUES ($1, $2, $3, $4, 'pending', 1)
+         ON CONFLICT (user_low_id, user_high_id) DO NOTHING
          RETURNING id, user_low_id, user_high_id, requester_id, intro_note, status,
                    version, created_at, updated_at`,
         [lowId, highId, actorId, input.introMessage ?? null],
       );
-      const row = inserted.rows[0]!;
+      const row = inserted.rows[0];
+      if (!row) {
+        const refetched = await client.query<ConnectionRow>(
+          `SELECT id, user_low_id, user_high_id, requester_id, intro_note, status,
+                  version, created_at, updated_at
+           FROM connections
+           WHERE user_low_id = $1 AND user_high_id = $2
+           LIMIT 1`,
+          [lowId, highId],
+        );
+        if (refetched.rows[0]) {
+          return mapConnectionRow(refetched.rows[0]);
+        }
+        throw new AppError(409, 'CONFLICT', 'Connection request conflicted; please retry');
+      }
       await this.recordConnectionNotification(
         client,
         input.targetUserId,
@@ -666,6 +702,7 @@ export class ConnectionsService {
       const peer = peerRes.rows[0];
 
       return {
+        accepted: nextStatus === 'accepted',
         disconnected: nextStatus === 'disconnected',
         peerId,
         view: {
@@ -682,6 +719,9 @@ export class ConnectionsService {
       };
     });
 
+    if (result.accepted) {
+      await this.telemetry.recordEvent(actorId, 'connection_accepted').catch(() => {});
+    }
     if (result.disconnected) {
       await this.wsGateway.revokeUserDmChannels(actorId, result.peerId);
     }
@@ -718,6 +758,11 @@ export class ConnectionsService {
 
     const [lowId, highId] = orderPair(actorId, targetUserId);
     await this.database.withTransaction(async (client) => {
+      // Serialize with createConnection so no pending request/notification lands post-block.
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `${lowId}:${highId}`,
+      ]);
+
       const targetExists = await client.query<{ id: string }>(
         `SELECT id FROM users WHERE id = $1 LIMIT 1`,
         [targetUserId],
@@ -765,6 +810,7 @@ export class ConnectionsService {
     });
 
     await this.wsGateway.revokeUserDmChannels(actorId, targetUserId);
+    await this.telemetry.recordEvent(actorId, 'block_created').catch(() => {});
     return { ok: true };
   }
 

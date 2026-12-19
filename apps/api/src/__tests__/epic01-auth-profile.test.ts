@@ -184,11 +184,13 @@ describe('EPIC-01 unit tests', () => {
   it('refuses dev-token with 404 when NODE_ENV=production, NODE_ENV=staging, or AUTH_MODE=oidc', () => {
     const fakeVerifier = { verify: vi.fn() };
     const fakeDb = {} as DatabaseService;
+    const fakeTelemetry = { recordEvent: vi.fn(async () => ({ accepted: true })) };
 
     const prodService = new AuthService(
       createTestEnv({ NODE_ENV: 'production', AUTH_MODE: 'dev_fixture' }),
       fakeVerifier,
       fakeDb,
+      fakeTelemetry as never,
     );
     expect(prodService.getAuthMode()).toEqual({ authMode: 'oidc' });
     expect(() => prodService.issueDevToken({ email: 'a@example.com' })).toThrowError(AppError);
@@ -203,6 +205,7 @@ describe('EPIC-01 unit tests', () => {
       createTestEnv({ NODE_ENV: 'staging', AUTH_MODE: 'dev_fixture' }),
       fakeVerifier,
       fakeDb,
+      fakeTelemetry as never,
     );
     expect(stagingService.getAuthMode()).toEqual({ authMode: 'oidc' });
     expect(() => stagingService.issueDevToken({ email: 'a@example.com' })).toThrowError(
@@ -213,6 +216,7 @@ describe('EPIC-01 unit tests', () => {
       createTestEnv({ NODE_ENV: 'development', AUTH_MODE: 'oidc' }),
       fakeVerifier,
       fakeDb,
+      fakeTelemetry as never,
     );
     expect(oidcService.getAuthMode()).toEqual({ authMode: 'oidc' });
     expect(() => oidcService.issueDevToken({ email: 'a@example.com' })).toThrowError(
@@ -225,7 +229,13 @@ describe('EPIC-01 unit tests', () => {
     process.env.DEV_FIXTURE_AUTH_SECRET = TEST_SECRET;
     try {
       const verifier = new DevFixtureAuthVerifier({ nodeEnv: 'test', secret: TEST_SECRET });
-      const service = new AuthService(createTestEnv(), verifier, {} as DatabaseService);
+      const fakeTelemetry = { recordEvent: vi.fn(async () => ({ accepted: true })) };
+      const service = new AuthService(
+        createTestEnv(),
+        verifier,
+        {} as DatabaseService,
+        fakeTelemetry as never,
+      );
       const t1 = service.issueDevToken({ email: 'Alice.Test@Example.EDU' });
       const t2 = service.issueDevToken({ email: '  alice.test@example.edu  ' });
       expect(t1.expiresInSeconds).toBe(3600);
@@ -361,9 +371,6 @@ describeDb('EPIC-01 PostgreSQL integration tests', () => {
     );
     const userIds = userRes.rows.map((r) => r.id);
     if (userIds.length > 0) {
-      await db.query('DELETE FROM audit_log WHERE actor_id = ANY($1::uuid[]) OR target_id = ANY($1::uuid[])', [
-        userIds,
-      ]);
       await db.query('DELETE FROM data_requests WHERE user_id = ANY($1::uuid[])', [userIds]);
       await db.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
     }

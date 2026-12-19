@@ -185,6 +185,8 @@ export class StorageService implements StorageAdapter, OnModuleDestroy {
       const command = new GetObjectCommand({
         Bucket: this.bucket,
         Key: key,
+        ResponseContentType: 'application/pdf',
+        ResponseContentDisposition: 'inline',
       });
       // Never log the returned presigned URL.
       return await getSignedUrl(this.client, command, { expiresIn: ttl });

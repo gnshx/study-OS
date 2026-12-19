@@ -914,12 +914,21 @@ export class SpacesService {
       }
 
       let channelIds: string[] = [];
+      let sessionIds: string[] = [];
       if (isRevoking || nextStatus === 'removed' || nextStatus === 'banned') {
         const chRes = await client.query<{ id: string }>(
           `SELECT id FROM channels WHERE space_id = $1`,
           [spaceId],
         );
         channelIds = chRes.rows.map((r) => r.id);
+
+        const sessRes = await client.query<{ id: string }>(
+          `SELECT id FROM focus_sessions
+           WHERE space_id = $1
+              OR mission_id IN (SELECT id FROM missions WHERE space_id = $1)`,
+          [spaceId],
+        );
+        sessionIds = sessRes.rows.map((r) => r.id);
 
         await client.query(
           `INSERT INTO outbox (type, aggregate_type, aggregate_id, scope, version, payload_minimal)
@@ -947,6 +956,7 @@ export class SpacesService {
         },
         revoked: nextStatus === 'removed' || nextStatus === 'banned',
         channelIds,
+        sessionIds,
       };
     });
 
@@ -954,6 +964,9 @@ export class SpacesService {
       this.wsGateway.revokeUserScope(targetUserId, { kind: 'space', id: spaceId });
       for (const channelId of result.channelIds) {
         this.wsGateway.revokeUserScope(targetUserId, { kind: 'channel', id: channelId });
+      }
+      for (const sessionId of result.sessionIds) {
+        this.wsGateway.revokeUserScope(targetUserId, { kind: 'session', id: sessionId });
       }
       this.wsGateway.broadcastEvent({
         type: 'membership.revoked',
@@ -981,10 +994,6 @@ export class SpacesService {
     spaceId: string,
     newOwnerUserId: string,
   ): Promise<{ space: Space; previousOwnerId: string; newOwnerId: string }> {
-    if (newOwnerUserId === actorId) {
-      throw new AppError(400, 'BAD_REQUEST', 'You are already the owner of this space');
-    }
-
     return this.database.withTransaction(async (client) => {
       const spaceRes = await client.query<SpaceRow>(
         `SELECT id, owner_id, title, slug, description, rules, visibility,
@@ -1012,6 +1021,9 @@ export class SpacesService {
       }
       if (actorMember.role !== 'owner') {
         throw new AppError(403, 'FORBIDDEN', 'Only the space owner can transfer ownership');
+      }
+      if (newOwnerUserId === actorId) {
+        throw new AppError(400, 'BAD_REQUEST', 'You are already the owner of this space');
       }
 
       const targetRes = await client.query<SpaceMemberRow>(
@@ -1061,7 +1073,7 @@ export class SpacesService {
   }
 
   public async leaveSpace(actorId: string, spaceId: string): Promise<{ left: true; spaceId: string }> {
-    const channelIds = await this.database.withTransaction(async (client) => {
+    const { channelIds, sessionIds } = await this.database.withTransaction(async (client) => {
       const spaceRes = await client.query<SpaceRow>(
         `SELECT id, owner_id, status FROM spaces WHERE id = $1 FOR UPDATE`,
         [spaceId],
@@ -1107,6 +1119,12 @@ export class SpacesService {
         `SELECT id FROM channels WHERE space_id = $1`,
         [spaceId],
       );
+      const sessRes = await client.query<{ id: string }>(
+        `SELECT id FROM focus_sessions
+         WHERE space_id = $1
+            OR mission_id IN (SELECT id FROM missions WHERE space_id = $1)`,
+        [spaceId],
+      );
 
       await client.query(
         `INSERT INTO outbox (type, aggregate_type, aggregate_id, scope, version, payload_minimal)
@@ -1114,19 +1132,25 @@ export class SpacesService {
         [spaceId, `space:${spaceId}`, JSON.stringify({ spaceId, userId: actorId, status: 'left' })],
       );
 
-      return chRes.rows.map((r) => r.id);
+      return {
+        channelIds: chRes.rows.map((r) => r.id),
+        sessionIds: sessRes.rows.map((r) => r.id),
+      };
     });
 
     this.wsGateway.revokeUserScope(actorId, { kind: 'space', id: spaceId });
     for (const channelId of channelIds) {
       this.wsGateway.revokeUserScope(actorId, { kind: 'channel', id: channelId });
     }
+    for (const sessionId of sessionIds) {
+      this.wsGateway.revokeUserScope(actorId, { kind: 'session', id: sessionId });
+    }
 
     return { left: true, spaceId };
   }
 
   public async closeSpace(actorId: string, spaceId: string): Promise<Space> {
-    return this.database.withTransaction(async (client) => {
+    const outcome = await this.database.withTransaction(async (client) => {
       const spaceRes = await client.query<SpaceRow>(
         `SELECT id, owner_id, title, slug, description, rules, visibility,
                 join_policy, status, version, created_at, updated_at
@@ -1155,7 +1179,7 @@ export class SpacesService {
       }
 
       if (space.status === 'closed') {
-        return mapSpaceRow(space);
+        return { space: mapSpaceRow(space), channelIds: [] as string[], memberUserIds: [] as string[], newlyClosed: false };
       }
 
       const updated = await client.query<SpaceRow>(
@@ -1166,16 +1190,36 @@ export class SpacesService {
                    join_policy, status, version, created_at, updated_at`,
         [spaceId],
       );
-      await client.query(
-        `UPDATE channels SET status = 'closed', updated_at = now() WHERE space_id = $1`,
+      const chRes = await client.query<{ id: string }>(
+        `UPDATE channels SET status = 'closed', updated_at = now() WHERE space_id = $1 RETURNING id`,
+        [spaceId],
+      );
+      const membersRes = await client.query<{ user_id: string }>(
+        `SELECT user_id FROM space_members WHERE space_id = $1 AND status = 'active'`,
         [spaceId],
       );
       const updatedRow = updated.rows[0];
       if (!updatedRow) {
         throw new AppError(500, 'INTERNAL_ERROR', 'Failed to close space');
       }
-      return mapSpaceRow(updatedRow);
+      return {
+        space: mapSpaceRow(updatedRow),
+        channelIds: chRes.rows.map((r) => r.id),
+        memberUserIds: membersRes.rows.map((r) => r.user_id),
+        newlyClosed: true,
+      };
     });
+
+    if (outcome.newlyClosed) {
+      for (const userId of outcome.memberUserIds) {
+        this.wsGateway.revokeUserScope(userId, { kind: 'space', id: spaceId });
+        for (const channelId of outcome.channelIds) {
+          this.wsGateway.revokeUserScope(userId, { kind: 'channel', id: channelId });
+        }
+      }
+    }
+
+    return outcome.space;
   }
 
   public async listChannels(actorId: string, spaceId: string): Promise<{ data: Channel[] }> {

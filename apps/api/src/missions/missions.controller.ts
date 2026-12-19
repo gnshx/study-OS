@@ -82,6 +82,26 @@ export class MissionsController {
     const actor = requireActor(req);
     return this.missionsService.createMilestone(actor.userId, missionId, body);
   }
+
+  @Post(':id/join')
+  @HttpCode(200)
+  public async joinMission(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) missionId: string,
+  ): Promise<{ missionId: string; userId: string; status: 'active'; joined: true }> {
+    const actor = requireActor(req);
+    return this.missionsService.joinMission(actor.userId, missionId);
+  }
+
+  @Post(':id/leave')
+  @HttpCode(200)
+  public async leaveMission(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) missionId: string,
+  ): Promise<{ missionId: string; userId: string; status: 'left'; left: true }> {
+    const actor = requireActor(req);
+    return this.missionsService.leaveMission(actor.userId, missionId);
+  }
 }
 
 @Controller('milestones')

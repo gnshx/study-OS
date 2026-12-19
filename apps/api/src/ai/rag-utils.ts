@@ -9,6 +9,7 @@ export const MAX_CONTEXT_WORD_BUDGET = 6000;
 export const MAX_EXCERPT_CHARS = 400;
 
 const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const ANGLE_BRACKETS_RE = /[<>]/g;
 const CITATION_MARKER_RE = /\[\s*\d+\s*\]/g;
 const TOKEN_RE = /[\p{L}\p{N}]+/gu;
 const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+|\n+/;
@@ -309,7 +310,10 @@ export function buildExtractiveAnswer(
 
   const parts = chosen.map((item) => {
     const ordinal = citedChunkIds.indexOf(item.chunkId) + 1;
-    const trimmed = item.sentence.slice(0, 800).trim();
+    const trimmed = item.sentence
+      .replace(ANGLE_BRACKETS_RE, '')
+      .slice(0, 800)
+      .trim();
     return `${trimmed} [${ordinal}]`;
   });
 

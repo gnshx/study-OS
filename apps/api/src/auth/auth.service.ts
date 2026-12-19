@@ -32,6 +32,7 @@ import {
   toDbStudyStyle,
   toIsoString,
 } from '../me/profile-mappers.js';
+import { TelemetryService } from '../safety/telemetry.service.js';
 import type { AuthVerifier } from './auth-verifier.interface.js';
 import type { VerifiedIdentity } from './auth.types.js';
 import { signDevFixtureToken } from './dev-fixture-verifier.js';
@@ -202,6 +203,7 @@ export class AuthService {
     @Inject(API_ENV) private readonly env: ApiEnv,
     @Inject(AUTH_VERIFIER) private readonly verifier: AuthVerifier,
     @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+    @Inject(TelemetryService) private readonly telemetry: TelemetryService,
   ) {}
 
   public getAuthMode(): { authMode: 'dev_fixture' | 'oidc' } {
@@ -282,9 +284,10 @@ export class AuthService {
         ? identity.email.trim().toLowerCase()
         : null;
 
-    let result: { user: SessionUser; onboardingRequired: boolean };
+    let result: { user: SessionUser; onboardingRequired: boolean; isNewUser: boolean };
     try {
       result = await this.database.withTransaction(async (client) => {
+        let isNewUser = false;
         let userRow = (
           await client.query<UserRow>(SELECT_USER_FOR_UPDATE_SQL, [
             identity.issuer,
@@ -302,7 +305,9 @@ export class AuthService {
             ])
           ).rows[0];
 
-          if (userRow === undefined) {
+          if (userRow !== undefined) {
+            isNewUser = true;
+          } else {
             userRow = (
               await client.query<UserRow>(SELECT_USER_FOR_UPDATE_SQL, [
                 identity.issuer,
@@ -380,6 +385,7 @@ export class AuthService {
         return {
           user: sessionUser,
           onboardingRequired: !onboardingComplete,
+          isNewUser,
         };
       });
     } catch (error) {
@@ -390,6 +396,10 @@ export class AuthService {
         throw new AppError(409, 'CONFLICT', 'An account with this verified email already exists');
       }
       throw error;
+    }
+
+    if (result.isNewUser) {
+      await this.telemetry.recordEvent(result.user.id, 'signup_completed').catch(() => {});
     }
 
     const csrfToken = randomBytes(32).toString('base64url');

@@ -96,6 +96,9 @@ export function assertValidIanaTimezone(timezone: string): void {
   }
 }
 
+const MAX_PLANNER_RANGE_MS = 93 * 24 * 60 * 60 * 1000;
+const PLANNER_QUERY_LIMIT = 200;
+
 @Injectable()
 export class PlannerService {
   public constructor(
@@ -105,6 +108,14 @@ export class PlannerService {
 
   public async getPlanner(actorId: string, query: PlannerQuery): Promise<PlannerResponse> {
     assertValidIanaTimezone(query.timezone);
+    const fromMs = Date.parse(query.from);
+    const toMs = Date.parse(query.to);
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid planner date range');
+    }
+    if (toMs - fromMs > MAX_PLANNER_RANGE_MS) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Planner date range cannot exceed 93 days');
+    }
     const nowMs = Date.now();
     const serverTime = new Date(nowMs).toISOString();
 
@@ -153,7 +164,8 @@ export class PlannerService {
              )
            )
          )
-       ORDER BY t.due_at ASC, t.order_index ASC`,
+       ORDER BY t.due_at ASC, t.order_index ASC
+       LIMIT ${PLANNER_QUERY_LIMIT}`,
       [actorId, query.from, query.to],
     );
 
@@ -171,7 +183,48 @@ export class PlannerService {
              WHERE sp.session_id = fs.id AND sp.user_id = $1
            )
          )
-       ORDER BY fs.planned_start_at ASC, fs.created_at ASC`,
+         AND (
+           fs.scope = 'personal'
+           OR (
+             fs.scope = 'space'
+             AND fs.space_id IS NOT NULL
+             AND EXISTS (
+               SELECT 1 FROM space_members sm
+               WHERE sm.space_id = fs.space_id AND sm.user_id = $1 AND sm.status = 'active'
+             )
+           )
+           OR (
+             fs.scope = 'mission'
+             AND fs.mission_id IS NOT NULL
+             AND EXISTS (
+               SELECT 1 FROM missions m
+               WHERE m.id = fs.mission_id
+                 AND (
+                   (m.scope = 'personal' AND (
+                     m.owner_id = $1 OR EXISTS (
+                       SELECT 1 FROM mission_members mm
+                       WHERE mm.mission_id = m.id AND mm.user_id = $1 AND mm.status = 'active'
+                     )
+                   ))
+                   OR (
+                     m.scope = 'space'
+                     AND EXISTS (
+                       SELECT 1 FROM space_members sm
+                       WHERE sm.space_id = m.space_id AND sm.user_id = $1 AND sm.status = 'active'
+                     )
+                     AND (
+                       m.owner_id = $1 OR EXISTS (
+                         SELECT 1 FROM mission_members mm
+                         WHERE mm.mission_id = m.id AND mm.user_id = $1 AND mm.status = 'active'
+                       )
+                     )
+                   )
+                 )
+             )
+           )
+         )
+       ORDER BY fs.planned_start_at ASC, fs.created_at ASC
+       LIMIT ${PLANNER_QUERY_LIMIT}`,
       [actorId, query.from, query.to],
     );
 

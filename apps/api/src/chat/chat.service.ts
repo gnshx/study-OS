@@ -295,7 +295,10 @@ export class ChatService {
       if (!msg) {
         throw new AppError(404, 'NOT_FOUND', 'Message not found');
       }
-      await this.assertChannelAccess(client, actorId, msg.channel_id);
+      const channel = await this.assertChannelAccess(client, actorId, msg.channel_id);
+      if (channel.status !== 'active') {
+        throw new AppError(422, 'INVALID_STATE', 'This channel is closed');
+      }
       if (msg.author_id !== actorId) {
         throw new AppError(403, 'FORBIDDEN', 'Only the message author can edit this message');
       }
@@ -370,6 +373,9 @@ export class ChatService {
         throw new AppError(404, 'NOT_FOUND', 'Message not found');
       }
       const channel = await this.assertChannelAccess(client, actorId, msg.channel_id);
+      if (channel.status !== 'active') {
+        throw new AppError(422, 'INVALID_STATE', 'This channel is closed');
+      }
       const isStaff =
         channel.space_id !== null &&
         (channel.member_role === 'owner' ||

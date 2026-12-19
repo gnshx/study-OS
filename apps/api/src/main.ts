@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import type { AiWorkerClientLike } from './ai/ai-worker-client.js';
 import { AppModule } from './app.module.js';
 import type { AuthVerifier } from './auth/auth-verifier.interface.js';
+import { createRateLimitMiddleware } from './common/rate-limiter.js';
 import { createRequestContextMiddleware } from './common/request-context.js';
 import { GLOBAL_API_PREFIX, type RedisHealthChecker } from './config/tokens.js';
 import type { DatabaseService } from './database/database.service.js';
@@ -24,6 +25,7 @@ export interface CreateAppOptions {
   authVerifier?: AuthVerifier;
   storageService?: StorageAdapter;
   aiWorkerClient?: AiWorkerClientLike;
+  disableRateLimit?: boolean;
 }
 
 export function parseCorsOrigins(rawCorsOrigin: string): string[] {
@@ -67,6 +69,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<INestAp
   app.use(cookieParser());
   app.use(createRequestContextMiddleware(logger));
 
+  const rateLimitHandle =
+    options.disableRateLimit === true
+      ? null
+      : createRateLimitMiddleware({
+          sessionCookieName: env.SESSION_COOKIE_NAME,
+        });
+  if (rateLimitHandle !== null) {
+    app.use(rateLimitHandle.middleware);
+  }
+
   app.enableCors({
     origin: (
       origin: string | undefined,
@@ -91,8 +103,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<INestAp
   });
 
   app.enableShutdownHooks();
+  const httpServer = app.getHttpServer() as HttpServer;
+  if (rateLimitHandle !== null) {
+    httpServer.on('close', () => {
+      rateLimitHandle.limiter.dispose();
+    });
+  }
   const wsGateway = app.get(WsGatewayService);
-  wsGateway.attachToServer(app.getHttpServer() as HttpServer);
+  wsGateway.attachToServer(httpServer);
 
   return app;
 }
