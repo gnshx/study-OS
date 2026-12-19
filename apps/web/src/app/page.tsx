@@ -169,7 +169,7 @@ export default function LandingPage() {
                   className="h-1.5 w-1.5 rounded-full bg-accent"
                   aria-hidden="true"
                 />
-                Early alpha · EPIC-00 foundation
+                Beta preview · StudyOS workspace
               </p>
 
               <h1 className="mt-5 max-w-2xl text-[28px] leading-[36px] font-semibold tracking-tight text-ink sm:text-[38px] sm:leading-[46px]">
@@ -365,8 +365,8 @@ export default function LandingPage() {
                 Every shared surface pairs icons with clear text labels rather
                 than color alone. Reduced-motion preferences are respected,
                 light and dark tokens are checked against WCAG contrast targets,
-                and adult-only onboarding with terms consent lands in{' '}
-                <span className="font-code text-ink">EPIC-01</span>.
+                and adult-only onboarding with explicit terms consent gates
+                workspace access.
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-3">
@@ -380,7 +380,7 @@ export default function LandingPage() {
       <footer className="border-t border-line bg-canvas">
         <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-3 px-4 py-6 text-[12px] leading-[16px] text-ink-muted sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
           <p>
-            StudyOS alpha foundation · No ads, no tracking scripts, no
+            StudyOS beta preview · No ads, no tracking scripts, no
             fabricated metrics.
           </p>
           <div className="flex items-center gap-4">
@@ -388,7 +388,7 @@ export default function LandingPage() {
               Back to top
             </a>
             <Link href="/auth" className="hover:text-ink">
-              Sign in roadmap
+              Sign in
             </Link>
           </div>
         </div>

@@ -137,6 +137,7 @@ export type SpaceSummary = z.infer<typeof SpaceSummarySchema>;
 
 export const SpacesListResponseSchema = z.object({
   data: z.array(SpaceSummarySchema),
+  nextCursor: z.string().min(1).nullable().optional(),
 });
 export type SpacesListResponse = z.infer<typeof SpacesListResponseSchema>;
 
@@ -208,6 +209,11 @@ export const JoinSpaceInputSchema = z
 export type JoinSpaceInput = z.infer<typeof JoinSpaceInputSchema>;
 
 export const JoinSpaceResponseSchema = z.object({
+  joined: z.boolean().optional(),
+  alreadyMember: z.boolean().optional(),
+  pendingRequest: z.boolean().optional(),
+  status: MemberStatusSchema.optional(),
+  role: MemberRoleSchema.optional(),
   membership: z
     .object({
       spaceId: UuidSchema.optional(),
@@ -221,6 +227,7 @@ export const JoinSpaceResponseSchema = z.object({
       id: UuidSchema.optional(),
       spaceId: UuidSchema.optional(),
       status: z.string().optional(),
+      createdAt: IsoDateTimeSchema.optional(),
     })
     .optional(),
 });
@@ -248,6 +255,27 @@ export const OkResponseSchema = z.object({
 });
 export type OkResponse = z.infer<typeof OkResponseSchema>;
 
+export const JoinRequestActionResponseSchema = z
+  .union([
+    OkResponseSchema,
+    z.object({
+      id: UuidSchema,
+      spaceId: UuidSchema,
+      userId: UuidSchema,
+      status: z.enum(['pending', 'approved', 'declined', 'cancelled']),
+      reviewedAt: IsoDateTimeSchema,
+    }),
+  ])
+  .transform((raw) => {
+    if ('ok' in raw) {
+      return { ok: raw.ok };
+    }
+    return { ok: true, ...raw };
+  });
+export type JoinRequestActionResponse = z.infer<
+  typeof JoinRequestActionResponseSchema
+>;
+
 export const MemberUpdateInputSchema = z
   .object({
     role: MemberRoleSchema.optional(),
@@ -256,14 +284,47 @@ export const MemberUpdateInputSchema = z
   .strict();
 export type MemberUpdateInput = z.infer<typeof MemberUpdateInputSchema>;
 
-export const MemberUpdateResponseSchema = z.object({
-  member: z.object({
-    userId: UuidSchema,
-    role: MemberRoleSchema,
-    status: MemberStatusSchema,
-  }),
+const MemberSummaryPatchSchema = z.object({
+  userId: UuidSchema,
+  role: MemberRoleSchema,
+  status: MemberStatusSchema,
+  updatedAt: IsoDateTimeSchema.optional(),
 });
+
+export const MemberUpdateResponseSchema = z
+  .union([
+    z.object({
+      member: MemberSummaryPatchSchema,
+    }),
+    MemberSummaryPatchSchema,
+  ])
+  .transform((raw) => ('member' in raw ? raw : { member: raw }));
 export type MemberUpdateResponse = z.infer<typeof MemberUpdateResponseSchema>;
+
+export const TransferOwnershipResponseSchema = z
+  .union([
+    OkResponseSchema,
+    z.object({
+      space: SpaceRecordSchema,
+      previousOwnerId: UuidSchema,
+      newOwnerId: UuidSchema,
+    }),
+  ])
+  .transform((raw) => ('ok' in raw ? { ok: raw.ok } : { ok: true, ...raw }));
+export type TransferOwnershipResponse = z.infer<
+  typeof TransferOwnershipResponseSchema
+>;
+
+export const LeaveSpaceResponseSchema = z
+  .union([
+    OkResponseSchema,
+    z.object({
+      left: z.literal(true),
+      spaceId: UuidSchema,
+    }),
+  ])
+  .transform((raw) => ('ok' in raw ? { ok: raw.ok } : { ok: true, ...raw }));
+export type LeaveSpaceResponse = z.infer<typeof LeaveSpaceResponseSchema>;
 
 export const SpaceChannelCreateSchema = z
   .object({
@@ -282,7 +343,10 @@ export async function listSpaces(
   signal?: AbortSignal,
 ): Promise<SpacesListResponse> {
   const raw = await apiFetch(`/api/v1/spaces?tab=${encodeURIComponent(tab)}`, {
-    schema: z.object({ data: z.array(z.unknown()) }),
+    schema: z.object({
+      data: z.array(z.unknown()),
+      nextCursor: z.string().min(1).nullable().optional(),
+    }),
     signal,
   });
   return SpacesListResponseSchema.parse(raw);
@@ -377,7 +441,7 @@ export async function actOnJoinRequest(
   input: JoinRequestAction,
   csrfToken?: string,
   signal?: AbortSignal,
-): Promise<OkResponse> {
+): Promise<JoinRequestActionResponse> {
   const validSpaceId = UuidSchema.parse(spaceId);
   const validRequestId = UuidSchema.parse(requestId);
   const validated = JoinRequestActionSchema.parse(input);
@@ -387,7 +451,7 @@ export async function actOnJoinRequest(
       method: 'POST',
       body: validated,
       csrfToken: resolveCsrfToken(csrfToken),
-      schema: OkResponseSchema,
+      schema: JoinRequestActionResponseSchema,
       signal,
     },
   );
@@ -420,14 +484,14 @@ export async function transferSpaceOwnership(
   newOwnerUserId: string,
   csrfToken?: string,
   signal?: AbortSignal,
-): Promise<OkResponse> {
+): Promise<TransferOwnershipResponse> {
   const validSpaceId = UuidSchema.parse(spaceId);
   const validNewOwnerId = UuidSchema.parse(newOwnerUserId);
   return apiFetch(`/api/v1/spaces/${encodeURIComponent(validSpaceId)}/transfer`, {
     method: 'POST',
     body: { newOwnerUserId: validNewOwnerId },
     csrfToken: resolveCsrfToken(csrfToken),
-    schema: OkResponseSchema,
+    schema: TransferOwnershipResponseSchema,
     signal,
   });
 }
@@ -436,12 +500,12 @@ export async function leaveSpace(
   spaceId: string,
   csrfToken?: string,
   signal?: AbortSignal,
-): Promise<OkResponse> {
+): Promise<LeaveSpaceResponse> {
   const validSpaceId = UuidSchema.parse(spaceId);
   return apiFetch(`/api/v1/spaces/${encodeURIComponent(validSpaceId)}/leave`, {
     method: 'POST',
     csrfToken: resolveCsrfToken(csrfToken),
-    schema: OkResponseSchema,
+    schema: LeaveSpaceResponseSchema,
     signal,
   });
 }

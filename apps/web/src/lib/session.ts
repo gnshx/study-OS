@@ -25,7 +25,7 @@ import {
   type Theme,
 } from '@studyos/contracts';
 import { z } from 'zod';
-import { apiFetch } from './api-client';
+import { apiFetch, registerUnauthorizedHandler } from './api-client';
 
 export const CURRENT_TERMS_VERSION = '2026-12-19';
 export const THEME_STORAGE_KEY = 'studyos-theme';
@@ -196,6 +196,8 @@ export function clearSessionCsrfToken(): void {
   inMemoryCsrfToken = undefined;
 }
 
+registerUnauthorizedHandler(clearSessionCsrfToken);
+
 function resolveCsrfToken(explicit?: string): string | undefined {
   return explicit ?? inMemoryCsrfToken;
 }
@@ -241,14 +243,16 @@ export async function logoutSession(
   csrfToken?: string,
   signal?: AbortSignal,
 ): Promise<LogoutResponse> {
-  const response = await apiFetch('/api/v1/auth/logout', {
-    method: 'POST',
-    csrfToken: resolveCsrfToken(csrfToken),
-    schema: LogoutResponseSchema,
-    signal,
-  });
-  clearSessionCsrfToken();
-  return response;
+  try {
+    return await apiFetch('/api/v1/auth/logout', {
+      method: 'POST',
+      csrfToken: resolveCsrfToken(csrfToken),
+      schema: LogoutResponseSchema,
+      signal,
+    });
+  } finally {
+    clearSessionCsrfToken();
+  }
 }
 
 export async function getTopics(signal?: AbortSignal): Promise<TopicsListResponse> {

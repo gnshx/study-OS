@@ -106,6 +106,7 @@ export function ResourceReaderClient({
 
   // PDF signed URL state
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
+  const [viewerEpoch, setViewerEpoch] = useState(0);
   const [urlExpiresAt, setUrlExpiresAt] = useState<number | null>(null);
   const [urlLoading, setUrlLoading] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -167,6 +168,7 @@ export function ResourceReaderClient({
     try {
       const res = await getResourceReadUrl(resourceId);
       setSignedUrl(res.url);
+      setViewerEpoch((prev) => prev + 1);
       setUrlExpiresAt(Date.now() + res.expiresInSeconds * 1000);
       setIsUrlExpired(false);
       setSecondsLeft(res.expiresInSeconds);
@@ -630,9 +632,10 @@ export function ResourceReaderClient({
 
                     {!urlError && iframeSrc && (
                       <iframe
-                        key={`${iframeSrc}`}
+                        key={viewerEpoch}
                         title={`PDF viewer for ${resource.title}`}
                         src={iframeSrc}
+                        referrerPolicy="no-referrer"
                         className="h-[68vh] min-h-[480px] w-full border-0 bg-canvas"
                       />
                     )}

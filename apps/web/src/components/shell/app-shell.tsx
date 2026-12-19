@@ -173,6 +173,7 @@ export function AppShell({
     } catch {
       // Clear client cache and send user to sign-in even if session already expired.
     } finally {
+      await queryClient.cancelQueries();
       queryClient.clear();
       setSigningOut(false);
       router.push('/auth');
@@ -199,11 +200,11 @@ export function AppShell({
 
             <div
               role="status"
-              aria-label="Workspace search arrives in EPIC-06"
+              aria-label="Global workspace search is not enabled yet"
               className="hidden max-w-xs items-center gap-2 rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-1.5 text-[12px] leading-[16px] text-ink-muted lg:flex"
             >
               <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">Search opens with Library (EPIC-06)</span>
+              <span className="truncate">Global search coming soon</span>
             </div>
           </div>
 

@@ -3,6 +3,7 @@ import {
   FocusSessionActionSchema,
   FocusSessionCreateSchema,
   FocusSessionSchema,
+  IsoDateTimeSchema,
   MAX_FOCUS_DURATION_SECONDS,
   MIN_FOCUS_DURATION_SECONDS,
   UuidSchema,
@@ -41,21 +42,54 @@ export type FocusSessionListResponse = z.infer<
 >;
 
 export const FocusParticipantSummarySchema = z.object({
+  sessionId: UuidSchema.optional(),
+  userId: UuidSchema.optional(),
   completionState: z.string().min(1),
   selfReport: FocusCompletionSelfReportSchema.nullable(),
   reflectionPrivate: z.string().nullable(),
+  joinedAt: IsoDateTimeSchema.optional(),
+  leftAt: IsoDateTimeSchema.nullable().optional(),
+  updatedAt: IsoDateTimeSchema.optional(),
 });
 export type FocusParticipantSummary = z.infer<
   typeof FocusParticipantSummarySchema
 >;
 
-export const FocusSessionDetailResponseSchema = z.object({
-  session: FocusSessionSchema,
-  myParticipant: FocusParticipantSummarySchema.nullable(),
-});
-export type FocusSessionDetailResponse = z.infer<
-  typeof FocusSessionDetailResponseSchema
->;
+const RawFocusSessionDetailResponseSchema = z.union([
+  z.object({
+    session: FocusSessionSchema,
+    myParticipant: FocusParticipantSummarySchema.nullable(),
+  }),
+  z
+    .object({
+      participant: FocusParticipantSummarySchema.nullable().optional(),
+      myParticipant: FocusParticipantSummarySchema.nullable().optional(),
+    })
+    .passthrough(),
+]);
+
+export type FocusSessionDetailResponse = {
+  session: FocusSession;
+  myParticipant: FocusParticipantSummary | null;
+};
+
+export const FocusSessionDetailResponseSchema =
+  RawFocusSessionDetailResponseSchema.transform((raw): FocusSessionDetailResponse => {
+    if ('session' in raw) {
+      return {
+        session: FocusSessionSchema.parse(raw.session),
+        myParticipant: raw.myParticipant ?? null,
+      };
+    }
+    const { participant, myParticipant, ...session } = raw as Record<string, unknown> & {
+      participant?: FocusParticipantSummary | null;
+      myParticipant?: FocusParticipantSummary | null;
+    };
+    return {
+      session: FocusSessionSchema.parse(session),
+      myParticipant: myParticipant !== undefined ? myParticipant : (participant ?? null),
+    };
+  });
 
 export const FocusReflectionClientSchema = z
   .object({
@@ -74,15 +108,35 @@ export type FocusReflectionClientInput = z.infer<
   typeof FocusReflectionClientSchema
 >;
 
-export const FocusReflectionResponseSchema = z.object({
-  ok: z.literal(true),
-  selfReport: FocusCompletionSelfReportSchema,
+const RawFocusReflectionResponseSchema = z.object({
+  ok: z.literal(true).optional(),
+  sessionId: UuidSchema.optional(),
+  userId: UuidSchema.optional(),
+  selfReport: FocusCompletionSelfReportSchema.nullable(),
   reflectionPrivate: z.string().nullable(),
   completionState: z.string().min(1),
+  joinedAt: IsoDateTimeSchema.optional(),
+  leftAt: IsoDateTimeSchema.nullable().optional(),
+  updatedAt: IsoDateTimeSchema.optional(),
 });
-export type FocusReflectionResponse = z.infer<
-  typeof FocusReflectionResponseSchema
->;
+
+export type FocusReflectionResponse = {
+  ok: true;
+  sessionId?: string;
+  userId?: string;
+  selfReport: FocusCompletionSelfReport | null;
+  reflectionPrivate: string | null;
+  completionState: string;
+  joinedAt?: string;
+  leftAt?: string | null;
+  updatedAt?: string;
+};
+
+export const FocusReflectionResponseSchema =
+  RawFocusReflectionResponseSchema.transform((raw): FocusReflectionResponse => ({
+    ...raw,
+    ok: true as const,
+  }));
 
 function resolveCsrfToken(explicit?: string): string | undefined {
   return explicit ?? getSessionCsrfToken();
@@ -140,20 +194,32 @@ export async function performFocusSessionAction(
   });
 }
 
-export const FocusMembershipActionResponseSchema = z.object({
-  ok: z.boolean().optional(),
-  participant: z
-    .object({
-      completionState: z.string().min(1),
-      selfReport: FocusCompletionSelfReportSchema.nullable().optional(),
-      reflectionPrivate: z.string().nullable().optional(),
-    })
-    .nullable()
-    .optional(),
-});
-export type FocusMembershipActionResponse = z.infer<
-  typeof FocusMembershipActionResponseSchema
->;
+const RawFocusMembershipActionResponseSchema = z.union([
+  FocusParticipantSummarySchema,
+  z.object({
+    ok: z.boolean().optional(),
+    participant: FocusParticipantSummarySchema.nullable().optional(),
+  }),
+]);
+
+export type FocusMembershipActionResponse = {
+  ok: boolean;
+  participant: FocusParticipantSummary | null;
+};
+
+export const FocusMembershipActionResponseSchema =
+  RawFocusMembershipActionResponseSchema.transform((raw): FocusMembershipActionResponse => {
+    if ('completionState' in raw) {
+      return {
+        ok: true,
+        participant: raw,
+      };
+    }
+    return {
+      ok: raw.ok ?? true,
+      participant: raw.participant ?? null,
+    };
+  });
 
 export async function joinFocusSession(
   sessionId: string,

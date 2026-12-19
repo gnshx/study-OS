@@ -2,9 +2,10 @@
 
 import type { MemberRole } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Copy, Hash, KeyRound, LogOut, Plus, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Copy, EyeOff, Flag, Hash, KeyRound, LogOut, Plus, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useId, useState } from 'react';
+import { ReportDialog, type ReportTarget } from '@/components/safety/report-dialog';
 import { AppShell } from '@/components/shell/app-shell';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import {
@@ -51,6 +52,7 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
   const [transferUserId, setTransferUserId] = useState('');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
 
   const meQuery = useQuery({
     queryKey: SESSION_QUERY_KEYS.me,
@@ -271,6 +273,21 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
                       Create invite
                     </Button>
                   )}
+                  <Button
+                    variant="tertiary"
+                    size="sm"
+                    onClick={() =>
+                      setReportTarget({
+                        targetType: 'space',
+                        targetId: spaceId,
+                        label: detail.space.title,
+                      })
+                    }
+                    className="text-ink-muted hover:text-warn"
+                  >
+                    <Flag className="h-4 w-4" aria-hidden="true" />
+                    Report
+                  </Button>
                   <Button variant="secondary" size="sm" onClick={() => void handleLeave()}>
                     <LogOut className="h-4 w-4" aria-hidden="true" />
                     Leave
@@ -282,9 +299,26 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
                   )}
                 </div>
               ) : (
-                <Button onClick={() => void handlePublicJoin()}>
-                  {detail.space.joinPolicy === 'approval' ? 'Request to join' : 'Join space'}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button onClick={() => void handlePublicJoin()}>
+                    {detail.space.joinPolicy === 'approval' ? 'Request to join' : 'Join space'}
+                  </Button>
+                  <Button
+                    variant="tertiary"
+                    size="sm"
+                    onClick={() =>
+                      setReportTarget({
+                        targetType: 'space',
+                        targetId: spaceId,
+                        label: detail.space.title,
+                      })
+                    }
+                    className="text-ink-muted hover:text-warn"
+                  >
+                    <Flag className="h-4 w-4" aria-hidden="true" />
+                    Report
+                  </Button>
+                </div>
               )}
             </div>
           )}
@@ -312,6 +346,17 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
               <Button variant="secondary" size="sm" onClick={() => void handleCopyToken()}>
                 <Copy className="h-4 w-4" aria-hidden="true" />
                 {copied ? 'Copied' : 'Copy'}
+              </Button>
+              <Button
+                variant="tertiary"
+                size="sm"
+                onClick={() => {
+                  setGeneratedToken(null);
+                  setCopied(false);
+                }}
+              >
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+                Clear &amp; hide
               </Button>
             </CardContent>
           </Card>
@@ -508,6 +553,13 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
           </>
         )}
       </div>
+      <ReportDialog
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(target) => {
+          setActionMsg(`Report submitted for ${target.label}.`);
+        }}
+      />
     </AppShell>
   );
 }

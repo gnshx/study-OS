@@ -13,6 +13,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Compass,
+  Flag,
   Send,
   Settings,
   Users,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useId, useState } from 'react';
+import { ReportDialog, type ReportTarget } from '@/components/safety/report-dialog';
 import { AppShell } from '@/components/shell/app-shell';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import { ConfirmDialog } from '@/components/shell/confirm-dialog';
@@ -104,6 +106,7 @@ export function DiscoverClient() {
     userId: string;
     displayName: string;
   } | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [blocking, setBlocking] = useState(false);
   const [blockError, setBlockError] = useState<string | null>(null);
   const [requestedUserIds, setRequestedUserIds] = useState<Set<string>>(
@@ -637,22 +640,40 @@ export function DiscoverClient() {
                                 </span>
                               </Button>
 
-                              <Button
-                                variant="tertiary"
-                                size="sm"
-                                onClick={() => {
-                                  setBlockError(null);
-                                  setBlockTarget({
-                                    userId: candidate.userId,
-                                    displayName: candidate.displayName,
-                                  });
-                                }}
-                                aria-label={`Block ${candidate.displayName}`}
-                                className="text-ink-muted hover:text-err"
-                              >
-                                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Block</span>
-                              </Button>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  variant="tertiary"
+                                  size="sm"
+                                  onClick={() =>
+                                    setReportTarget({
+                                      targetType: 'user',
+                                      targetId: candidate.userId,
+                                      label: candidate.displayName,
+                                    })
+                                  }
+                                  aria-label={`Report ${candidate.displayName}`}
+                                  className="text-ink-muted hover:text-warn"
+                                >
+                                  <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Report</span>
+                                </Button>
+                                <Button
+                                  variant="tertiary"
+                                  size="sm"
+                                  onClick={() => {
+                                    setBlockError(null);
+                                    setBlockTarget({
+                                      userId: candidate.userId,
+                                      displayName: candidate.displayName,
+                                    });
+                                  }}
+                                  aria-label={`Block ${candidate.displayName}`}
+                                  className="text-ink-muted hover:text-err"
+                                >
+                                  <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Block</span>
+                                </Button>
+                              </div>
                             </div>
                           </CardContent>
                         </Card>
@@ -730,6 +751,16 @@ export function DiscoverClient() {
         }}
         onConfirm={() => {
           void handleConfirmBlock();
+        }}
+      />
+
+      <ReportDialog
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(target) => {
+          setBanner(
+            `Report submitted for ${target.label}. Moderation staff will review it privately.`,
+          );
         }}
       />
     </AppShell>

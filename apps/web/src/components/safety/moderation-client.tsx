@@ -173,6 +173,18 @@ export function ModerationClient() {
             {tab === 'reports' ? (
               reportsQuery.isLoading ? (
                 <p className="text-[14px] text-ink-muted">Loading reports...</p>
+              ) : reportsQuery.isError ? (
+                <ErrorPanel
+                  title="Could not load reports"
+                  message={
+                    reportsQuery.error instanceof ApiError
+                      ? reportsQuery.error.message
+                      : 'Unable to fetch moderation reports right now.'
+                  }
+                  onRetry={() => {
+                    void reportsQuery.refetch();
+                  }}
+                />
               ) : (reportsQuery.data?.data ?? []).length === 0 ? (
                 <EmptyState
                   icon={<ShieldAlert className="h-5 w-5" aria-hidden="true" />}
@@ -204,40 +216,60 @@ export function ModerationClient() {
                           {JSON.stringify(report.minimalEvidence, null, 2)}
                         </pre>
                         {(report.status === 'open' || report.status === 'in_review') && (
-                          <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[auto_1fr_auto]">
-                            <select
-                              aria-label="Moderation action"
-                              value={actionChoices[report.id] ?? 'dismiss'}
-                              onChange={(e) =>
-                                setActionChoices((prev) => ({
-                                  ...prev,
-                                  [report.id]: e.target.value as ModerationActionType,
-                                }))
-                              }
-                              className="h-9 rounded-[var(--radius-sm)] border border-line bg-panel px-2 text-[13px] text-ink"
-                            >
-                              <option value="dismiss">Dismiss</option>
-                              <option value="warn">Warn user</option>
-                              {report.targetType === 'message' && (
-                                <option value="remove_content">Remove message</option>
-                              )}
-                              {report.targetType === 'user' && (
-                                <option value="suspend_user">Suspend user</option>
-                              )}
-                              {report.targetType === 'space' && (
-                                <option value="close_space">Close space</option>
-                              )}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Required audit reason (min 5 chars)"
-                              value={reasons[report.id] ?? ''}
-                              onChange={(e) =>
-                                setReasons((prev) => ({ ...prev, [report.id]: e.target.value }))
-                              }
-                              className="h-9 rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
-                            />
-                            <Button size="sm" onClick={() => void handleAction(report)}>
+                          <div className="grid items-end gap-2 border-t border-line pt-3 sm:grid-cols-[auto_1fr_auto]">
+                            <div>
+                              <label
+                                htmlFor={`action-${report.id}`}
+                                className="mb-1 block text-[12px] font-medium text-ink-muted"
+                              >
+                                Action
+                              </label>
+                              <select
+                                id={`action-${report.id}`}
+                                aria-label={`Moderation action for report ${report.id}`}
+                                value={actionChoices[report.id] ?? 'dismiss'}
+                                onChange={(e) =>
+                                  setActionChoices((prev) => ({
+                                    ...prev,
+                                    [report.id]: e.target.value as ModerationActionType,
+                                  }))
+                                }
+                                className="h-9 rounded-[var(--radius-sm)] border border-line bg-panel px-2 text-[13px] text-ink"
+                              >
+                                <option value="dismiss">Dismiss</option>
+                                <option value="warn">Warn user</option>
+                                {report.targetType === 'message' && (
+                                  <option value="remove_content">Remove message</option>
+                                )}
+                                {report.targetType === 'user' && (
+                                  <option value="suspend_user">Suspend user</option>
+                                )}
+                                {report.targetType === 'space' && (
+                                  <option value="close_space">Close space</option>
+                                )}
+                              </select>
+                            </div>
+                            <div>
+                              <label
+                                htmlFor={`reason-${report.id}`}
+                                className="mb-1 block text-[12px] font-medium text-ink-muted"
+                              >
+                                Audit reason (min 5 characters)
+                              </label>
+                              <input
+                                id={`reason-${report.id}`}
+                                type="text"
+                                aria-label={`Audit reason for report ${report.id}`}
+                                placeholder="Required audit reason (min 5 chars)"
+                                maxLength={1000}
+                                value={reasons[report.id] ?? ''}
+                                onChange={(e) =>
+                                  setReasons((prev) => ({ ...prev, [report.id]: e.target.value }))
+                                }
+                                className="h-9 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
+                              />
+                            </div>
+                            <Button size="sm" className="h-9" onClick={() => void handleAction(report)}>
                               Apply
                             </Button>
                           </div>
@@ -247,6 +279,20 @@ export function ModerationClient() {
                   ))}
                 </div>
               )
+            ) : appealsQuery.isLoading ? (
+              <p className="text-[14px] text-ink-muted">Loading appeals...</p>
+            ) : appealsQuery.isError ? (
+              <ErrorPanel
+                title="Could not load appeals"
+                message={
+                  appealsQuery.error instanceof ApiError
+                    ? appealsQuery.error.message
+                    : 'Unable to fetch moderation appeals right now.'
+                }
+                onRetry={() => {
+                  void appealsQuery.refetch();
+                }}
+              />
             ) : (appealsQuery.data?.data ?? []).length === 0 ? (
               <EmptyState title="No appeals" description="Submitted moderation appeals appear here." />
             ) : (
@@ -262,17 +308,28 @@ export function ModerationClient() {
                     <CardContent className="flex flex-col gap-3">
                       <p className="text-[14px] text-ink">{appeal.explanation}</p>
                       {appeal.state === 'pending' ? (
-                        <div className="flex flex-wrap gap-2 border-t border-line pt-3">
-                          <input
-                            type="text"
-                            placeholder="Resolution explanation (min 5 chars)"
-                            value={resolutions[appeal.id] ?? ''}
-                            onChange={(e) =>
-                              setResolutions((prev) => ({ ...prev, [appeal.id]: e.target.value }))
-                            }
-                            className="h-9 flex-1 rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
-                          />
-                          <Button size="sm" onClick={() => void handleReviewAppeal(appeal.id)}>
+                        <div className="flex flex-wrap items-end gap-2 border-t border-line pt-3">
+                          <div className="min-w-[220px] flex-1">
+                            <label
+                              htmlFor={`resolution-${appeal.id}`}
+                              className="mb-1 block text-[12px] font-medium text-ink-muted"
+                            >
+                              Resolution explanation (min 5 characters)
+                            </label>
+                            <input
+                              id={`resolution-${appeal.id}`}
+                              type="text"
+                              aria-label={`Resolution explanation for appeal ${appeal.id}`}
+                              placeholder="Resolution explanation (min 5 chars)"
+                              maxLength={1000}
+                              value={resolutions[appeal.id] ?? ''}
+                              onChange={(e) =>
+                                setResolutions((prev) => ({ ...prev, [appeal.id]: e.target.value }))
+                              }
+                              className="h-9 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
+                            />
+                          </div>
+                          <Button size="sm" className="h-9" onClick={() => void handleReviewAppeal(appeal.id)}>
                             Resolve appeal
                           </Button>
                         </div>

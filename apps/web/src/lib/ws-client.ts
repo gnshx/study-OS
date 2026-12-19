@@ -7,6 +7,11 @@ import { getApiBaseUrl } from './api-client';
 export const WS_PATH = '/ws/v1';
 export const WS_BASE_RECONNECT_MS = 1000;
 export const WS_MAX_RECONNECT_MS = 30_000;
+export const TERMINAL_WS_CLOSE_CODES = new Set<number>([1008, 4001, 4003, 4401, 4403]);
+
+export function shouldReconnectAfterClose(code: number): boolean {
+  return !TERMINAL_WS_CLOSE_CODES.has(code);
+}
 
 export type WsConnectionStatus =
   | 'idle'
@@ -22,25 +27,34 @@ export type WsConnectionStatus =
  */
 export function buildWsUrl(apiBaseUrl?: string): string {
   const raw = (apiBaseUrl?.trim() || getApiBaseUrl()).replace(/\/+$/, '');
+  let parsed: URL;
   try {
-    const parsed = new URL(raw);
-    const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    const basePath = parsed.pathname.replace(/\/+$/, '');
-    return `${protocol}//${parsed.host}${basePath}${WS_PATH}`;
+    parsed = new URL(raw);
   } catch {
-    const stripped = (raw.split('?')[0] ?? raw).split('#')[0] ?? raw;
-    const normalized = stripped.replace(/\/+$/, '');
-    if (normalized.startsWith('https://')) {
-      return `wss://${normalized.slice('https://'.length)}${WS_PATH}`;
-    }
-    if (normalized.startsWith('http://')) {
-      return `ws://${normalized.slice('http://'.length)}${WS_PATH}`;
-    }
-    if (normalized.startsWith('wss://') || normalized.startsWith('ws://')) {
-      return `${normalized}${WS_PATH}`;
-    }
-    return `ws://${normalized}${WS_PATH}`;
+    throw new Error('WebSocket base URL must be a valid absolute URL.');
   }
+  if (
+    parsed.protocol !== 'http:' &&
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'ws:' &&
+    parsed.protocol !== 'wss:'
+  ) {
+    throw new Error('WebSocket base URL must use http:, https:, ws:, or wss:.');
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('WebSocket base URL must not contain embedded credentials.');
+  }
+  if (
+    process.env.NODE_ENV === 'production' &&
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'wss:'
+  ) {
+    throw new Error('WebSocket base URL must use https: or wss: in production.');
+  }
+  const protocol =
+    parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:';
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  return `${protocol}//${parsed.host}${basePath}${WS_PATH}`;
 }
 
 /**
@@ -77,7 +91,9 @@ export function useWsSubscription({
   const [status, setStatus] = useState<WsConnectionStatus>('idle');
   const onEventRef = useRef(onEvent);
   const onReconnectRef = useRef(onReconnect);
-  const scopesKey = scopes.map((scope) => `${scope.kind}:${scope.id}`).join('|');
+  const scopesKey = JSON.stringify(
+    scopes.map((scope) => ({ kind: scope.kind, id: scope.id })),
+  );
 
   useEffect(() => {
     onEventRef.current = onEvent;
@@ -88,7 +104,7 @@ export function useWsSubscription({
   }, [onReconnect]);
 
   useEffect(() => {
-    if (!enabled || scopesKey.length === 0 || typeof window === 'undefined') {
+    if (!enabled || scopesKey === '[]' || typeof window === 'undefined') {
       setStatus('idle');
       return;
     }
@@ -98,15 +114,18 @@ export function useWsSubscription({
       return;
     }
 
-    const activeScopes: WsEventScope[] = scopesKey
-      .split('|')
-      .map((entry) => {
-        const sep = entry.indexOf(':');
-        return {
-          kind: entry.slice(0, sep) as WsEventScope['kind'],
-          id: entry.slice(sep + 1),
-        };
-      });
+    let activeScopes: WsEventScope[];
+    try {
+      const parsedScopes = JSON.parse(scopesKey) as WsEventScope[];
+      activeScopes = Array.isArray(parsedScopes) ? parsedScopes : [];
+    } catch {
+      setStatus('idle');
+      return;
+    }
+    if (activeScopes.length === 0) {
+      setStatus('idle');
+      return;
+    }
 
     let cancelled = false;
     let socket: WebSocket | null = null;
@@ -182,14 +201,18 @@ export function useWsSubscription({
         // Close event handles reconnect scheduling.
       });
 
-      ws.addEventListener('close', () => {
+      ws.addEventListener('close', (closeEvent) => {
         if (cancelled) {
+          return;
+        }
+        clearTimer();
+        if (!shouldReconnectAfterClose(closeEvent.code)) {
+          setStatus('disconnected');
           return;
         }
         setStatus(hasConnectedOnce ? 'reconnecting' : 'disconnected');
         const delay = computeReconnectDelayMs(attempt);
         attempt += 1;
-        clearTimer();
         reconnectTimer = window.setTimeout(connect, delay);
       });
     };

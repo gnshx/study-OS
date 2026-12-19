@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BuddyProposalConfirmResponseSchema,
   GroundedAnswerSchema,
+  NotebookCreateSchema,
   buildCitationHref,
   confirmBuddyProposal,
+  deleteBuddyMemory,
   formatModelLabel,
   resolveBuddyResultLink,
   upsertBuddyMemory,
+  validateBuddyMemoryKey,
 } from '@/lib/ai';
 import { CSRF_HEADER_NAME } from '@/lib/api-client';
 import {
@@ -456,5 +459,35 @@ describe('Buddy proposal confirm shape and app API CSRF headers', () => {
         CSRF_HEADER_NAME,
       ),
     ).toBe('csrf-phase4-token');
+  });
+
+  it('enforces NotebookCreate title max 160 and safe Buddy memory keys', async () => {
+    expect(
+      NotebookCreateSchema.safeParse({
+        scope: 'personal',
+        spaceId: null,
+        title: 'a'.repeat(160),
+      }).success,
+    ).toBe(true);
+    expect(
+      NotebookCreateSchema.safeParse({
+        scope: 'personal',
+        spaceId: null,
+        title: 'a'.repeat(161),
+      }).success,
+    ).toBe(false);
+
+    expect(validateBuddyMemoryKey('exam_date:2027-01.v1')).toBe('exam_date:2027-01.v1');
+    for (const badKey of ['', '.', '..', 'a/b', 'a\\b', 'bad key', 'x'.repeat(101)]) {
+      expect(() => validateBuddyMemoryKey(badKey)).toThrow();
+    }
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      upsertBuddyMemory('..', { valueJson: { x: 1 } }),
+    ).rejects.toThrow();
+    await expect(deleteBuddyMemory('.')).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

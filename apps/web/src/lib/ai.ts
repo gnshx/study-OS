@@ -10,7 +10,7 @@ import {
   GroundedAnswerSchema,
   IsoDateTimeSchema,
   MAX_AI_MESSAGE_CHARS,
-  NotebookCreateSchema,
+  NotebookCreateSchema as ContractNotebookCreateSchema,
   ResourceKindSchema,
   ScopeSchema,
   UuidSchema,
@@ -29,6 +29,34 @@ import { apiFetch } from './api-client';
 import { OkResponseSchema } from './library';
 import { getSessionCsrfToken } from './session';
 
+// Live API / DB constraint caps notebook titles at 160 characters.
+export const NotebookCreateSchema = ContractNotebookCreateSchema.refine(
+  (data) => data.title.length <= 160,
+  {
+    message: 'Notebook title must be 160 characters or fewer.',
+    path: ['title'],
+  },
+);
+
+const BUDDY_MEMORY_KEY_RE = /^[A-Za-z0-9._:-]+$/;
+
+export function validateBuddyMemoryKey(key: string): string {
+  const trimmedKey = key.trim();
+  if (trimmedKey.length === 0 || trimmedKey.length > 100) {
+    throw new Error('Memory key must be between 1 and 100 characters.');
+  }
+  if (
+    trimmedKey === '.' ||
+    trimmedKey === '..' ||
+    !BUDDY_MEMORY_KEY_RE.test(trimmedKey)
+  ) {
+    throw new Error(
+      'Memory key may only contain letters, numbers, ".", "_", ":", or "-", and cannot be "." or "..".',
+    );
+  }
+  return trimmedKey;
+}
+
 export {
   AiMessageCreateSchema,
   AiThreadCreateSchema,
@@ -39,7 +67,6 @@ export {
   CitationSchema,
   GroundedAnswerSchema,
   MAX_AI_MESSAGE_CHARS,
-  NotebookCreateSchema,
 };
 export type {
   AiMessageCreate,
@@ -679,12 +706,9 @@ export async function upsertBuddyMemory(
   csrfToken?: string,
   signal?: AbortSignal,
 ): Promise<BuddyMemoryItem> {
-  const trimmedKey = key.trim();
-  if (trimmedKey.length === 0 || trimmedKey.length > 100) {
-    throw new Error('Memory key must be between 1 and 100 characters.');
-  }
+  const validKey = validateBuddyMemoryKey(key);
   const validated = BuddyMemoryUpsertInputSchema.parse(input);
-  return apiFetch(`/api/v1/buddy/memory/${encodeURIComponent(trimmedKey)}`, {
+  return apiFetch(`/api/v1/buddy/memory/${encodeURIComponent(validKey)}`, {
     method: 'PATCH',
     body: validated,
     csrfToken: resolveCsrfToken(csrfToken),
@@ -698,11 +722,8 @@ export async function deleteBuddyMemory(
   csrfToken?: string,
   signal?: AbortSignal,
 ): Promise<DeleteBuddyMemoryResponse> {
-  const trimmedKey = key.trim();
-  if (trimmedKey.length === 0 || trimmedKey.length > 100) {
-    throw new Error('Memory key must be between 1 and 100 characters.');
-  }
-  return apiFetch(`/api/v1/buddy/memory/${encodeURIComponent(trimmedKey)}`, {
+  const validKey = validateBuddyMemoryKey(key);
+  return apiFetch(`/api/v1/buddy/memory/${encodeURIComponent(validKey)}`, {
     method: 'DELETE',
     csrfToken: resolveCsrfToken(csrfToken),
     schema: DeleteBuddyMemoryResponseSchema,

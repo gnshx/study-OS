@@ -75,12 +75,47 @@ export const MissionListResponseSchema = z.object({
 });
 export type MissionListResponse = z.infer<typeof MissionListResponseSchema>;
 
-export const TaskProgressSummarySchema = z.object({
+const RawTaskProgressSummarySchema = z.object({
   state: TaskProgressStateSchema,
   version: z.number().int().min(0),
   completedAt: IsoDateTimeSchema.nullable(),
 });
+
+export const TaskProgressSummarySchema = RawTaskProgressSummarySchema;
 export type TaskProgressSummary = z.infer<typeof TaskProgressSummarySchema>;
+
+const RawMissionDetailTaskSchema = z.object({
+  id: UuidSchema,
+  milestoneId: UuidSchema,
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000),
+  orderIndex: z.number().int().min(0),
+  dueAt: IsoDateTimeSchema.nullable(),
+  required: z.boolean(),
+  version: z.number().int().min(1),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+  myProgress: TaskProgressSummarySchema.nullable().optional(),
+  progress: TaskProgressSummarySchema.nullable().optional(),
+});
+
+function normalizeMissionDetailTask(
+  raw: z.infer<typeof RawMissionDetailTaskSchema>,
+): MissionDetailTask {
+  return {
+    id: raw.id,
+    milestoneId: raw.milestoneId,
+    title: raw.title,
+    description: raw.description,
+    orderIndex: raw.orderIndex,
+    dueAt: raw.dueAt,
+    required: raw.required,
+    version: raw.version,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+    myProgress: raw.myProgress !== undefined ? raw.myProgress : (raw.progress ?? null),
+  };
+}
 
 export const MissionDetailTaskSchema = z.object({
   id: UuidSchema,
@@ -98,6 +133,18 @@ export const MissionDetailTaskSchema = z.object({
 export type MissionDetailTask = z.infer<typeof MissionDetailTaskSchema>;
 export type _MissionDetailTaskExtendsTask = MissionDetailTask extends Task ? true : never;
 
+const RawMissionDetailMilestoneSchema = z.object({
+  id: UuidSchema,
+  missionId: UuidSchema,
+  title: z.string().trim().min(1).max(160),
+  orderIndex: z.number().int().min(0),
+  dueAt: IsoDateTimeSchema.nullable(),
+  required: z.boolean(),
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+  tasks: z.array(RawMissionDetailTaskSchema),
+});
+
 export const MissionDetailMilestoneSchema = z.object({
   id: UuidSchema,
   missionId: UuidSchema,
@@ -113,11 +160,80 @@ export type MissionDetailMilestone = z.infer<typeof MissionDetailMilestoneSchema
 export type _MissionDetailMilestoneExtendsMilestone =
   MissionDetailMilestone extends Milestone ? true : never;
 
-export const MissionDetailResponseSchema = z.object({
-  mission: MissionSchema,
-  milestones: z.array(MissionDetailMilestoneSchema),
-});
-export type MissionDetailResponse = z.infer<typeof MissionDetailResponseSchema>;
+const RawMissionDetailResponseSchema = z.union([
+  z.object({
+    mission: MissionSchema,
+    milestones: z.array(RawMissionDetailMilestoneSchema),
+  }),
+  z
+    .object({
+      id: UuidSchema,
+      scope: ScopeSchema,
+      ownerId: UuidSchema,
+      spaceId: UuidSchema.nullable(),
+      title: z.string().trim().min(1).max(160),
+      description: z.string().trim().max(2000),
+      outcome: z.string().trim().max(500),
+      status: MissionStatusSchema,
+      startAt: IsoDateTimeSchema.nullable(),
+      dueAt: IsoDateTimeSchema.nullable(),
+      version: z.number().int().min(1),
+      createdAt: IsoDateTimeSchema,
+      updatedAt: IsoDateTimeSchema,
+      totalRequiredTasks: z.number().int().min(0).optional(),
+      completedRequiredTasks: z.number().int().min(0).optional(),
+      milestones: z.array(RawMissionDetailMilestoneSchema),
+    })
+    .refine(hasValidScopeParent, {
+      message:
+        'spaceId must be null for personal missions and required for space missions',
+      path: ['spaceId'],
+    }),
+]);
+
+export type MissionDetailResponse = {
+  mission: Mission;
+  milestones: MissionDetailMilestone[];
+};
+
+export const MissionDetailResponseSchema =
+  RawMissionDetailResponseSchema.transform((raw): MissionDetailResponse => {
+    const milestones: MissionDetailMilestone[] = raw.milestones.map((ms) => ({
+      id: ms.id,
+      missionId: ms.missionId,
+      title: ms.title,
+      orderIndex: ms.orderIndex,
+      dueAt: ms.dueAt,
+      required: ms.required,
+      createdAt: ms.createdAt,
+      updatedAt: ms.updatedAt,
+      tasks: ms.tasks.map(normalizeMissionDetailTask),
+    }));
+
+    if ('mission' in raw) {
+      return {
+        mission: raw.mission,
+        milestones,
+      };
+    }
+
+    const mission: Mission = {
+      id: raw.id,
+      scope: raw.scope,
+      ownerId: raw.ownerId,
+      spaceId: raw.spaceId,
+      title: raw.title,
+      description: raw.description,
+      outcome: raw.outcome,
+      status: raw.status,
+      startAt: raw.startAt,
+      dueAt: raw.dueAt,
+      version: raw.version,
+      createdAt: raw.createdAt,
+      updatedAt: raw.updatedAt,
+    };
+    return { mission, milestones };
+  });
 
 export const MissionPatchInputSchema = z
   .object({
@@ -165,18 +281,44 @@ export const TaskResponseSchema = z.object({
   updatedAt: IsoDateTimeSchema,
 });
 
-export const PlannerTaskItemSchema = z.object({
+const RawPlannerTaskItemSchema = z.object({
   id: UuidSchema,
   title: z.string().trim().min(1).max(200),
   missionId: UuidSchema,
   missionTitle: z.string().trim().min(1).max(160),
   dueAt: IsoDateTimeSchema.nullable(),
   required: z.boolean(),
-  myState: TaskProgressStateSchema.nullable(),
+  myState: TaskProgressStateSchema.nullable().optional(),
+  progressState: TaskProgressStateSchema.nullable().optional(),
 });
-export type PlannerTaskItem = z.infer<typeof PlannerTaskItemSchema>;
+
+export type PlannerTaskItem = {
+  id: string;
+  title: string;
+  missionId: string;
+  missionTitle: string;
+  dueAt: string | null;
+  required: boolean;
+  myState: TaskProgressState | null;
+};
+
+export const PlannerTaskItemSchema = RawPlannerTaskItemSchema.transform(
+  (row): PlannerTaskItem => ({
+    id: row.id,
+    title: row.title,
+    missionId: row.missionId,
+    missionTitle: row.missionTitle,
+    dueAt: row.dueAt,
+    required: row.required,
+    myState: row.myState !== undefined ? row.myState : (row.progressState ?? null),
+  }),
+);
 
 export const PlannerResponseSchema = z.object({
+  from: IsoDateTimeSchema.optional(),
+  to: IsoDateTimeSchema.optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  serverTime: IsoDateTimeSchema.optional(),
   tasks: z.array(PlannerTaskItemSchema),
   sessions: z.array(FocusSessionSchema),
 });

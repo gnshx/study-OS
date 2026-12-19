@@ -7,6 +7,7 @@ import { CSRF_HEADER_NAME } from '@/lib/api-client';
 import {
   CURRENT_TERMS_VERSION,
   MeResponseSchema,
+  ROADMAP_MODULES,
   bootstrapSession,
   clearSessionCsrfToken,
   createDataRequest,
@@ -14,6 +15,7 @@ import {
   deleteGoal,
   getSessionCsrfToken,
   logoutSession,
+  setSessionCsrfToken,
   updatePreferences,
   updateProfile,
 } from '@/lib/session';
@@ -369,5 +371,44 @@ describe('session API helpers and CSRF handling', () => {
     ).rejects.toThrow();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('clears in-memory CSRF token even when logout fails and on 401 responses', async () => {
+    setSessionCsrfToken('csrf-before-failed-logout');
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Network offline'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'UNAUTHORIZED',
+              message: 'Session expired',
+              requestId: 'req-401',
+            },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(logoutSession()).rejects.toThrow();
+    expect(getSessionCsrfToken()).toBeUndefined();
+
+    setSessionCsrfToken('csrf-before-401');
+    await expect(
+      createGoal({
+        goalType: 'coursework',
+        title: 'Should clear CSRF on 401',
+      }),
+    ).rejects.toThrow();
+    expect(getSessionCsrfToken()).toBeUndefined();
+  });
+
+  it('uses Object.hasOwn semantics for ROADMAP_MODULES lookup to block prototype keys', () => {
+    expect(Object.hasOwn(ROADMAP_MODULES, 'discover')).toBe(true);
+    for (const protoKey of ['constructor', '__proto__', 'toString', 'valueOf']) {
+      expect(Object.hasOwn(ROADMAP_MODULES, protoKey)).toBe(false);
+    }
   });
 });

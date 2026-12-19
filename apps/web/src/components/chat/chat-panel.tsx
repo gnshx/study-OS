@@ -2,9 +2,10 @@
 
 import type { WsEvent } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Edit3, Send, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { ArrowLeft, Edit3, Flag, Send, Trash2, Wifi, WifiOff } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { ReportDialog, type ReportTarget } from '@/components/safety/report-dialog';
 import { AppShell } from '@/components/shell/app-shell';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import { Button, Card, CardContent, EmptyState, ErrorPanel } from '@/components/ui';
@@ -53,6 +54,8 @@ export function ChatPanel({
   const [editingBody, setEditingBody] = useState('');
   const [editingRevision, setEditingRevision] = useState(1);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
 
   const lastAckedSeqRef = useRef<number>(0);
 
@@ -216,6 +219,14 @@ export function ChatPanel({
         </div>
 
         {actionError && <ErrorPanel message={actionError} />}
+        {reportNotice && (
+          <p
+            role="status"
+            className="rounded-[var(--radius-sm)] border border-ok/40 bg-panel-alt px-3.5 py-2.5 text-[13px] text-ok"
+          >
+            {reportNotice}
+          </p>
+        )}
 
         {isUnavailable ? (
           <Card>
@@ -279,7 +290,7 @@ export function ChatPanel({
                             <span className="text-ink-muted">(edited)</span>
                           )}
                         </div>
-                        {!isDeleted && (isOwn || canModerate) && !isEditing && (
+                        {!isDeleted && !isEditing && (isOwn || canModerate || currentUserId !== null) && (
                           <div className="flex items-center gap-1">
                             {isOwn && (
                               <button
@@ -291,14 +302,33 @@ export function ChatPanel({
                                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(msg.id)}
-                              aria-label="Delete message"
-                              className="rounded p-1 text-ink-muted hover:bg-panel hover:text-err"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {(isOwn || canModerate) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(msg.id)}
+                                aria-label="Delete message"
+                                className="rounded p-1 text-ink-muted hover:bg-panel hover:text-err"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            {!isOwn && currentUserId !== null && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReportNotice(null);
+                                  setReportTarget({
+                                    targetType: 'message',
+                                    targetId: msg.id,
+                                    label: `message by ${msg.authorDisplayName ?? 'learner'}`,
+                                  });
+                                }}
+                                aria-label="Report message"
+                                className="rounded p-1 text-ink-muted hover:bg-panel hover:text-warn"
+                              >
+                                <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -382,6 +412,13 @@ export function ChatPanel({
           </Card>
         )}
       </div>
+      <ReportDialog
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={() => {
+          setReportNotice('Report submitted for moderation review.');
+        }}
+      />
     </AppShell>
   );
 }

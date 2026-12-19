@@ -54,15 +54,31 @@ describe('apiFetch', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await apiFetch('/api/v1/health', {
-      baseUrl: 'https://api.example.test/',
+      baseUrl: 'http://localhost:4000/',
       schema: HealthResponseSchema,
     });
 
     expect(result).toEqual(payload);
     const { url, init } = getCapturedRequest(fetchMock);
-    expect(url).toBe('https://api.example.test/api/v1/health');
+    expect(url).toBe('http://localhost:4000/api/v1/health');
     expect(init.credentials).toBe('include');
     expect(init.method).toBe('GET');
+  });
+
+  it('rejects cross-origin baseUrl overrides', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      apiFetch('/api/v1/health', {
+        baseUrl: 'https://attacker.example.test/',
+        schema: HealthResponseSchema,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'BAD_REQUEST',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(['GET', 'HEAD', 'OPTIONS'])(

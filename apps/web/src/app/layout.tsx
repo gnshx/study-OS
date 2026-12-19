@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { QueryProvider } from '@/components/providers/query-provider';
+import { THEME_INIT_SCRIPT } from '@/lib/theme-script';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -15,8 +16,6 @@ export const viewport: Viewport = {
     { media: '(prefers-color-scheme: dark)', color: '#10131A' },
   ],
 };
-
-const THEME_INIT_SCRIPT = `(function(){try{var k='studyos-theme';var s=window.localStorage.getItem(k);var d=s==='dark'||(s!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=document.documentElement;r.setAttribute('data-theme',d?'dark':'light');if(d){r.classList.add('dark');}else{r.classList.remove('dark');}}catch(e){}})();`;
 
 export interface RootLayoutProps {
   children: ReactNode;

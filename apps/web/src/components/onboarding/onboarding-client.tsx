@@ -295,6 +295,7 @@ export function OnboardingClient() {
     } catch {
       // Clear local query cache regardless of API status.
     } finally {
+      await queryClient.cancelQueries();
       queryClient.clear();
       setSigningOut(false);
       router.push('/auth');

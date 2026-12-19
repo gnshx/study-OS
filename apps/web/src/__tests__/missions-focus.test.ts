@@ -2,7 +2,9 @@ import { FocusSessionSchema } from '@studyos/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CSRF_HEADER_NAME } from '@/lib/api-client';
 import {
+  FocusMembershipActionResponseSchema,
   FocusReflectionClientSchema,
+  FocusReflectionResponseSchema,
   FocusSessionDetailResponseSchema,
   MAX_REFLECTION_CHARS,
   computeRemainingSeconds,
@@ -10,6 +12,8 @@ import {
   createFocusSession,
   formatClockSeconds,
   formatDurationSummary,
+  joinFocusSession,
+  leaveFocusSession,
   performFocusSessionAction,
   saveFocusReflection,
 } from '@/lib/focus';
@@ -417,5 +421,137 @@ describe('mission and focus API helpers attach CSRF token', () => {
       `/api/v1/sessions/${SESSION_ID}/reflection`,
     );
     expect(reflectionCall.init.method).toBe('PUT');
+  });
+
+  it('normalizes live flat mission detail, planner, focus detail, reflection, and join/leave payloads', async () => {
+    const flatMissionDetail = MissionDetailResponseSchema.parse({
+      ...buildMission(),
+      totalRequiredTasks: 1,
+      completedRequiredTasks: 1,
+      milestones: [
+        {
+          id: MILESTONE_ID,
+          missionId: MISSION_ID,
+          title: 'Week 1',
+          orderIndex: 0,
+          dueAt: null,
+          required: true,
+          createdAt: NOW,
+          updatedAt: NOW,
+          tasks: [
+            {
+              id: TASK_ID,
+              milestoneId: MILESTONE_ID,
+              title: 'Read Ch 1',
+              description: '',
+              orderIndex: 0,
+              dueAt: NOW,
+              required: true,
+              version: 1,
+              createdAt: NOW,
+              updatedAt: NOW,
+              progress: {
+                state: 'done',
+                version: 1,
+                completedAt: NOW,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(flatMissionDetail.mission.id).toBe(MISSION_ID);
+    expect(flatMissionDetail.milestones[0]?.tasks[0]?.myProgress).toEqual({
+      state: 'done',
+      version: 1,
+      completedAt: NOW,
+    });
+
+    const livePlanner = PlannerResponseSchema.parse({
+      from: NOW,
+      to: '2026-12-26T10:00:00Z',
+      timezone: 'UTC',
+      serverTime: NOW,
+      tasks: [
+        {
+          id: TASK_ID,
+          milestoneId: MILESTONE_ID,
+          missionId: MISSION_ID,
+          missionTitle: 'Linear Algebra Final Prep',
+          milestoneTitle: 'Week 1',
+          title: 'Read Ch 1',
+          description: '',
+          orderIndex: 0,
+          dueAt: NOW,
+          required: true,
+          progressState: 'in_progress',
+          progressVersion: 1,
+          completedAt: null,
+        },
+      ],
+      sessions: [buildFocusSession()],
+    });
+    expect(livePlanner.tasks[0]?.myState).toBe('in_progress');
+
+    const flatParticipant = {
+      sessionId: SESSION_ID,
+      userId: USER_ID,
+      completionState: 'reflected',
+      selfReport: 'completed_goal',
+      reflectionPrivate: 'Done cleanly',
+      joinedAt: NOW,
+      leftAt: null,
+      updatedAt: NOW,
+    };
+    const flatFocusDetail = FocusSessionDetailResponseSchema.parse({
+      ...buildFocusSession(),
+      participant: flatParticipant,
+    });
+    expect(flatFocusDetail.session.id).toBe(SESSION_ID);
+    expect(flatFocusDetail.myParticipant?.completionState).toBe('reflected');
+
+    const flatReflection = FocusReflectionResponseSchema.parse(flatParticipant);
+    expect(flatReflection.ok).toBe(true);
+    expect(flatReflection.selfReport).toBe('completed_goal');
+
+    const flatMembership = FocusMembershipActionResponseSchema.parse({
+      ...flatParticipant,
+      completionState: 'joined',
+      selfReport: null,
+      reflectionPrivate: null,
+    });
+    expect(flatMembership.ok).toBe(true);
+    expect(flatMembership.participant?.completionState).toBe('joined');
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...flatParticipant,
+            completionState: 'joined',
+            selfReport: null,
+            reflectionPrivate: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...flatParticipant,
+            completionState: 'left',
+            leftAt: NOW,
+            selfReport: null,
+            reflectionPrivate: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const joined = await joinFocusSession(SESSION_ID, 'tok');
+    expect(joined.participant?.completionState).toBe('joined');
+    const left = await leaveFocusSession(SESSION_ID, 'tok');
+    expect(left.participant?.completionState).toBe('left');
   });
 });

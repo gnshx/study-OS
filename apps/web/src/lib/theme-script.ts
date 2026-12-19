@@ -1,0 +1,1 @@
+export const THEME_INIT_SCRIPT = `(function(){try{var k='studyos-theme';var s=window.localStorage.getItem(k);var d=s==='dark'||(s!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=document.documentElement;r.setAttribute('data-theme',d?'dark':'light');if(d){r.classList.add('dark');}else{r.classList.remove('dark');}}catch(e){}})();`;

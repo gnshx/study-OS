@@ -35,6 +35,13 @@ import {
 } from '@/components/ui';
 import { ApiError } from '@/lib/api-client';
 import {
+  SAFETY_QUERY_KEYS,
+  downloadDataExport,
+  listMyAppeals,
+  listMyDataRequests,
+  submitAppeal,
+} from '@/lib/safety';
+import {
   DECLARED_LEVEL_LABELS,
   SESSION_QUERY_KEYS,
   STUDY_STYLE_LABELS,
@@ -104,6 +111,8 @@ export function SettingsClient() {
   const memoryDescId = useId();
   const quietStartId = useId();
   const quietEndId = useId();
+  const appealActionId = useId();
+  const appealExplanationId = useId();
 
   const meQuery = useQuery({
     queryKey: SESSION_QUERY_KEYS.me,
@@ -114,6 +123,20 @@ export function SettingsClient() {
   const topicsQuery = useQuery({
     queryKey: SESSION_QUERY_KEYS.topics,
     queryFn: ({ signal }) => getTopics(signal),
+    enabled: meQuery.isSuccess,
+    retry: false,
+  });
+
+  const dataRequestsQuery = useQuery({
+    queryKey: SAFETY_QUERY_KEYS.myDataRequests,
+    queryFn: ({ signal }) => listMyDataRequests(signal),
+    enabled: meQuery.isSuccess,
+    retry: false,
+  });
+
+  const myAppealsQuery = useQuery({
+    queryKey: SAFETY_QUERY_KEYS.myAppeals,
+    queryFn: ({ signal }) => listMyAppeals(signal),
     enabled: meQuery.isSuccess,
     retry: false,
   });
@@ -161,7 +184,21 @@ export function SettingsClient() {
   const [requestLoading, setRequestLoading] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [lastExportRequest, setLastExportRequest] = useState<DataRequest | null>(null);
+  const [downloadingExportId, setDownloadingExportId] = useState<string | null>(null);
+  const [exportDownloadFeedback, setExportDownloadFeedback] = useState<{
+    kind: 'ok' | 'err';
+    message: string;
+  } | null>(null);
   const [deletedRequest, setDeletedRequest] = useState<DataRequest | null>(null);
+
+  // Moderation appeals state
+  const [appealActionRef, setAppealActionRef] = useState('');
+  const [appealExplanation, setAppealExplanation] = useState('');
+  const [appealSubmitting, setAppealSubmitting] = useState(false);
+  const [appealFeedback, setAppealFeedback] = useState<{
+    kind: 'ok' | 'err';
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!meQuery.data || initialized) {
@@ -321,9 +358,86 @@ export function SettingsClient() {
     } catch {
       // Clear local cache even if session cookie was already invalidated.
     } finally {
+      await queryClient.cancelQueries();
       queryClient.clear();
       setSigningOut(false);
       router.push('/auth');
+    }
+  }
+
+  async function handleDownloadExport(requestId: string): Promise<void> {
+    setExportDownloadFeedback(null);
+    setDownloadingExportId(requestId);
+    try {
+      const bundle = await downloadDataExport(requestId);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `studyos-export-${requestId}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      await queryClient.invalidateQueries({ queryKey: SAFETY_QUERY_KEYS.myDataRequests });
+      setExportDownloadFeedback({
+        kind: 'ok',
+        message: 'Export JSON downloaded.',
+      });
+    } catch (error) {
+      setExportDownloadFeedback({
+        kind: 'err',
+        message:
+          error instanceof ApiError
+            ? error.message
+            : 'Could not download your data export right now.',
+      });
+    } finally {
+      setDownloadingExportId(null);
+    }
+  }
+
+  async function handleSubmitAppeal(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setAppealFeedback(null);
+    const trimmedActionId = appealActionRef.trim();
+    const trimmedExplanation = appealExplanation.trim();
+    if (!trimmedActionId) {
+      setAppealFeedback({ kind: 'err', message: 'Enter the moderation action ID to appeal.' });
+      return;
+    }
+    if (trimmedExplanation.length < 10) {
+      setAppealFeedback({
+        kind: 'err',
+        message: 'Explanation must be at least 10 characters.',
+      });
+      return;
+    }
+    setAppealSubmitting(true);
+    try {
+      await submitAppeal({
+        actionId: trimmedActionId,
+        explanation: trimmedExplanation,
+      });
+      setAppealActionRef('');
+      setAppealExplanation('');
+      await queryClient.invalidateQueries({ queryKey: SAFETY_QUERY_KEYS.myAppeals });
+      setAppealFeedback({
+        kind: 'ok',
+        message: 'Appeal submitted for moderator review.',
+      });
+    } catch (error) {
+      setAppealFeedback({
+        kind: 'err',
+        message:
+          error instanceof ApiError
+            ? error.message
+            : 'Could not submit your appeal right now.',
+      });
+    } finally {
+      setAppealSubmitting(false);
     }
   }
 
@@ -342,8 +456,10 @@ export function SettingsClient() {
       if (activeDialog === 'export') {
         setLastExportRequest(result);
         setActiveDialog(null);
+        await queryClient.invalidateQueries({ queryKey: SAFETY_QUERY_KEYS.myDataRequests });
       } else {
         clearSessionCsrfToken();
+        await queryClient.cancelQueries();
         queryClient.clear();
         setDeletedRequest(result);
         setActiveDialog(null);
@@ -838,10 +954,10 @@ export function SettingsClient() {
                           id={memoryDescId}
                           className="mt-1 text-[13px] leading-[19px] text-ink-muted"
                         >
-                          Off by default. When StudyBuddy launches in EPIC-08,
-                          enabling memory lets it retain inspectable study
-                          context you can view, edit, or clear at any time. It
-                          never acts silently or messages other learners.
+                          Off by default. Turning on memory consent lets
+                          StudyBuddy retain inspectable study context you can
+                          view, edit, or clear at any time. It never acts
+                          silently or messages other learners.
                         </p>
                       </div>
                       <button
@@ -1083,6 +1199,125 @@ export function SettingsClient() {
             </CardContent>
           </Card>
 
+          {/* Moderation Appeals */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-[20px] leading-[28px]">
+                My appeals
+              </CardTitle>
+              <CardDescription>
+                Review submitted moderation appeals or contest a moderation
+                action using its action ID.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {myAppealsQuery.isLoading ? (
+                <p className="text-[14px] text-ink-muted">Loading appeals...</p>
+              ) : myAppealsQuery.isError ? (
+                <ErrorPanel
+                  title="Could not load appeals"
+                  message={
+                    myAppealsQuery.error instanceof ApiError
+                      ? myAppealsQuery.error.message
+                      : 'Unable to fetch your appeals right now.'
+                  }
+                  onRetry={() => {
+                    void myAppealsQuery.refetch();
+                  }}
+                />
+              ) : (myAppealsQuery.data?.data ?? []).length === 0 ? (
+                <p className="rounded-[var(--radius-sm)] border border-dashed border-line bg-canvas p-3.5 text-[13px] text-ink-muted">
+                  You have not submitted any moderation appeals.
+                </p>
+              ) : (
+                <ul className="space-y-3" aria-label="My moderation appeals">
+                  {(myAppealsQuery.data?.data ?? []).map((appeal) => (
+                    <li
+                      key={appeal.id}
+                      className="space-y-1.5 rounded-[var(--radius-sm)] border border-line bg-panel-alt/50 p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-code text-[12px] text-ink-muted">
+                          Action: {appeal.actionId}
+                        </span>
+                        <span className="rounded-full border border-line bg-panel px-2.5 py-0.5 text-[12px] capitalize text-ink">
+                          {appeal.state}
+                        </span>
+                      </div>
+                      <p className="text-[14px] text-ink">{appeal.explanation}</p>
+                      {appeal.resolution && (
+                        <p className="text-[13px] text-ink-muted">
+                          Resolution: {appeal.resolution}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <form
+                onSubmit={(event) => {
+                  void handleSubmitAppeal(event);
+                }}
+                noValidate
+                className="space-y-3 border-t border-line pt-4"
+              >
+                <p className="text-[14px] font-semibold text-ink">
+                  Submit an appeal
+                </p>
+                <div>
+                  <label
+                    htmlFor={appealActionId}
+                    className="block text-[13px] font-medium text-ink"
+                  >
+                    Moderation action ID
+                  </label>
+                  <input
+                    id={appealActionId}
+                    type="text"
+                    value={appealActionRef}
+                    onChange={(event) => setAppealActionRef(event.target.value)}
+                    placeholder="UUID of the moderation action"
+                    className="mt-1 min-h-10 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 font-code text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={appealExplanationId}
+                    className="block text-[13px] font-medium text-ink"
+                  >
+                    Explanation (min 10 characters)
+                  </label>
+                  <textarea
+                    id={appealExplanationId}
+                    rows={3}
+                    maxLength={2000}
+                    value={appealExplanation}
+                    onChange={(event) => setAppealExplanation(event.target.value)}
+                    placeholder="Explain clearly why this action should be reviewed."
+                    className="mt-1 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 text-[14px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  />
+                </div>
+                {appealFeedback && (
+                  <p
+                    role={appealFeedback.kind === 'err' ? 'alert' : 'status'}
+                    className={cn(
+                      'rounded-[var(--radius-sm)] border px-3.5 py-2.5 text-[13px]',
+                      appealFeedback.kind === 'ok'
+                        ? 'border-ok/40 bg-panel-alt text-ok'
+                        : 'border-err/50 bg-panel-alt text-err',
+                    )}
+                  >
+                    {appealFeedback.message}
+                  </p>
+                )}
+                <Button type="submit" variant="secondary" size="sm" loading={appealSubmitting}>
+                  Submit appeal
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
           {/* Data requests & destructive controls */}
           <Card className="border-err/40">
             <CardHeader>
@@ -1102,14 +1337,42 @@ export function SettingsClient() {
             </CardHeader>
             <CardContent className="space-y-4">
               {lastExportRequest && (
-                <p
+                <div
                   role="status"
-                  className="rounded-[var(--radius-sm)] border border-ok/40 bg-panel-alt p-3.5 text-[13px] leading-[19px] text-ok"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-ok/40 bg-panel-alt p-3.5 text-[13px] leading-[19px] text-ok"
                 >
-                  Data export requested (ID:{' '}
-                  <span className="font-code">{lastExportRequest.id}</span> ·
-                  state: <span className="font-code">{lastExportRequest.state}</span>
-                  ).
+                  <span>
+                    Data export requested (ID:{' '}
+                    <span className="font-code">{lastExportRequest.id}</span> ·
+                    state: <span className="font-code">{lastExportRequest.state}</span>
+                    ).
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={downloadingExportId === lastExportRequest.id}
+                    onClick={() => {
+                      void handleDownloadExport(lastExportRequest.id);
+                    }}
+                  >
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                    <span>Download Export JSON</span>
+                  </Button>
+                </div>
+              )}
+
+              {exportDownloadFeedback && (
+                <p
+                  role={exportDownloadFeedback.kind === 'err' ? 'alert' : 'status'}
+                  className={cn(
+                    'rounded-[var(--radius-sm)] border px-3.5 py-2.5 text-[13px]',
+                    exportDownloadFeedback.kind === 'ok'
+                      ? 'border-ok/40 bg-panel-alt text-ok'
+                      : 'border-err/50 bg-panel-alt text-err',
+                  )}
+                >
+                  {exportDownloadFeedback.message}
                 </p>
               )}
 
@@ -1139,6 +1402,66 @@ export function SettingsClient() {
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                   <span>Delete account</span>
                 </Button>
+              </div>
+
+              <div className="border-t border-line pt-4">
+                <p className="mb-2 text-[13px] font-semibold text-ink">
+                  Recent data requests
+                </p>
+                {dataRequestsQuery.isLoading ? (
+                  <p className="text-[13px] text-ink-muted">Loading requests...</p>
+                ) : dataRequestsQuery.isError ? (
+                  <ErrorPanel
+                    title="Could not load data requests"
+                    message={
+                      dataRequestsQuery.error instanceof ApiError
+                        ? dataRequestsQuery.error.message
+                        : 'Unable to load your data request history.'
+                    }
+                    onRetry={() => {
+                      void dataRequestsQuery.refetch();
+                    }}
+                  />
+                ) : (dataRequestsQuery.data?.data ?? []).length === 0 ? (
+                  <p className="text-[13px] text-ink-muted">
+                    No export or deletion requests submitted yet.
+                  </p>
+                ) : (
+                  <ul className="space-y-2.5" aria-label="My data requests">
+                    {(dataRequestsQuery.data?.data ?? []).map((req) => (
+                      <li
+                        key={req.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-line bg-panel-alt/50 px-3.5 py-2.5 text-[13px]"
+                      >
+                        <div className="space-y-0.5">
+                          <p className="font-medium capitalize text-ink">
+                            {req.type} request ·{' '}
+                            <span className="font-code text-[12px] text-ink-muted">
+                              {req.state}
+                            </span>
+                          </p>
+                          <p className="font-code text-[11px] text-ink-muted">
+                            {req.id}
+                          </p>
+                        </div>
+                        {req.type === 'export' && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            loading={downloadingExportId === req.id}
+                            onClick={() => {
+                              void handleDownloadExport(req.id);
+                            }}
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Download Export JSON</span>
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </CardContent>
           </Card>

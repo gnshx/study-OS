@@ -1,4 +1,4 @@
-import { ChatPanel } from '@/components/chat/chat-panel';
+import { SpaceChannelClient } from '@/components/spaces/space-channel-client';
 
 export default async function SpaceChannelPage({
   params,
@@ -6,13 +6,5 @@ export default async function SpaceChannelPage({
   params: Promise<{ id: string; channelId: string }>;
 }) {
   const { id, channelId } = await params;
-  return (
-    <ChatPanel
-      channelId={channelId}
-      heading="Space channel"
-      subtitle="Chronological discussion with live updates and idempotent delivery."
-      backHref={`/spaces/${encodeURIComponent(id)}`}
-      backLabel="Back to space"
-    />
-  );
+  return <SpaceChannelClient spaceId={id} channelId={channelId} />;
 }

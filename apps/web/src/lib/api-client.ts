@@ -32,10 +32,42 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | undefined;
+
+export function registerUnauthorizedHandler(handler: (() => void) | undefined): void {
+  unauthorizedHandler = handler;
+}
+
+function parseValidatedApiUrl(rawUrl: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`${label} must be a valid absolute URL.`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use http: or https:.`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`${label} must not contain embedded credentials.`);
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use https: in production.`);
+  }
+  return parsed;
+}
+
 export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  const raw = configured && configured.length > 0 ? configured : DEFAULT_API_BASE_URL;
-  return raw.replace(/\/+$/, '');
+  if (!configured) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('NEXT_PUBLIC_API_URL must be configured with https:// in production.');
+    }
+    return DEFAULT_API_BASE_URL;
+  }
+  const parsed = parseValidatedApiUrl(configured, 'NEXT_PUBLIC_API_URL');
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
 }
 
 export function readCsrfTokenFromCookie(cookieSource?: string): string | undefined {
@@ -110,16 +142,17 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-export interface ApiFetchOptions<T> extends Omit<RequestInit, 'body' | 'credentials'> {
-  schema: z.ZodType<T>;
+export interface ApiFetchOptions<T, TInput = T>
+  extends Omit<RequestInit, 'body' | 'credentials'> {
+  schema: z.ZodType<T, z.ZodTypeDef, TInput>;
   body?: unknown;
   csrfToken?: string;
   baseUrl?: string;
 }
 
-export async function apiFetch<T>(
+export async function apiFetch<T, TInput = T>(
   path: string,
-  options: ApiFetchOptions<T>,
+  options: ApiFetchOptions<T, TInput>,
 ): Promise<T> {
   const {
     schema,
@@ -132,7 +165,31 @@ export async function apiFetch<T>(
   } = options;
 
   const method = rawMethod.toUpperCase();
-  const resolvedBase = (baseUrl?.trim() || getApiBaseUrl()).replace(/\/+$/, '');
+  const defaultBase = getApiBaseUrl();
+  let resolvedBase = defaultBase;
+  if (baseUrl !== undefined && baseUrl.trim().length > 0) {
+    const defaultOrigin = new URL(defaultBase).origin;
+    let overrideParsed: URL;
+    try {
+      overrideParsed = parseValidatedApiUrl(baseUrl.trim(), 'baseUrl');
+    } catch (error) {
+      throw new ApiError(
+        400,
+        'BAD_REQUEST',
+        error instanceof Error ? error.message : 'Invalid baseUrl override',
+        'client',
+      );
+    }
+    if (overrideParsed.origin !== defaultOrigin) {
+      throw new ApiError(
+        400,
+        'BAD_REQUEST',
+        'Cross-origin baseUrl override is not allowed',
+        'client',
+      );
+    }
+    resolvedBase = `${overrideParsed.origin}${overrideParsed.pathname.replace(/\/+$/, '')}`;
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${resolvedBase}${normalizedPath}`;
 
@@ -202,6 +259,9 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      unauthorizedHandler?.();
+    }
     if (isJson) {
       const envelope = ErrorEnvelopeSchema.safeParse(parsedBody);
       if (envelope.success) {

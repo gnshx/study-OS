@@ -21,7 +21,7 @@ export const metadata: Metadata = {
 };
 
 function isRoadmapKey(value: string | undefined): value is RoadmapModuleMeta['key'] {
-  return value !== undefined && value in ROADMAP_MODULES;
+  return value !== undefined && Object.hasOwn(ROADMAP_MODULES, value);
 }
 
 export interface ComingSoonPageProps {

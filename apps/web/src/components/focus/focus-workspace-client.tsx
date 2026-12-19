@@ -4,6 +4,7 @@ import {
   UuidSchema,
   type FocusSession,
   type FocusSessionAction,
+  type WsEvent,
 } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -50,6 +51,7 @@ import {
   performFocusSessionAction,
 } from '@/lib/focus';
 import { SESSION_QUERY_KEYS, getMe } from '@/lib/session';
+import { useWsSubscription } from '@/lib/ws-client';
 
 export interface FocusWorkspaceClientProps {
   sessionId: string;
@@ -166,6 +168,28 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isValidSessionId, sessionQuery.refetch]);
+
+  const handleWsEvent = useCallback(
+    (event: WsEvent) => {
+      if (
+        event.type === 'session.updated' &&
+        event.scope.kind === 'session' &&
+        event.scope.id === sessionId
+      ) {
+        void sessionQuery.refetch();
+      }
+    },
+    [sessionId, sessionQuery.refetch],
+  );
+
+  useWsSubscription({
+    scopes: [{ kind: 'session', id: sessionId }],
+    enabled: Boolean(isValidSessionId && meQuery.data && session),
+    onEvent: handleWsEvent,
+    onReconnect: () => {
+      void sessionQuery.refetch();
+    },
+  });
 
   // Auto-navigate to recap only when a live session transitions to completed.
   useEffect(() => {
@@ -536,7 +560,7 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       )
                     )}
 
-                    {session.state === 'scheduled' && (!isSharedSession || !currentUserId || isHost) && (
+                    {session.state === 'scheduled' && (!isSharedSession || (!meQuery.isLoading && isHost)) && (
                       <>
                         <Button
                           variant="primary"
@@ -565,7 +589,7 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       </>
                     )}
 
-                    {session.state === 'running' && (!isSharedSession || !currentUserId || isHost) && (
+                    {session.state === 'running' && (!isSharedSession || (!meQuery.isLoading && isHost)) && (
                       <>
                         <Button
                           variant="primary"
@@ -594,7 +618,7 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       </>
                     )}
 
-                    {session.state === 'paused' && (!isSharedSession || !currentUserId || isHost) && (
+                    {session.state === 'paused' && (!isSharedSession || (!meQuery.isLoading && isHost)) && (
                       <>
                         <Button
                           variant="primary"
@@ -755,11 +779,10 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                     </div>
 
                     <div className="rounded-[var(--radius-sm)] border border-line bg-canvas p-4 text-[13px] leading-[20px] text-ink-muted">
-                      Keep quick scratchpad notes in your local notebook for
-                      now. Persistent private notes tied to library resources
-                      arrive in Phase 4, and you can record your private
-                      reflection (Only me) on the recap screen when this session
-                      ends.
+                      Keep quick scratchpad notes locally, or open a resource in
+                      your Library to save persistent private notes (Only me).
+                      When this session ends, record your private reflection on
+                      the recap screen.
                     </div>
                   </CardContent>
                 </Card>

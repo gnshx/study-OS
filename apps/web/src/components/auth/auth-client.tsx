@@ -158,7 +158,8 @@ export function AuthClient() {
         termsVersion: CURRENT_TERMS_VERSION,
       });
 
-      queryClient.removeQueries({ queryKey: SESSION_QUERY_KEYS.me });
+      await queryClient.cancelQueries();
+      queryClient.clear();
       router.push(bootstrap.onboardingRequired ? '/onboarding' : '/home');
     } catch (error) {
       if (error instanceof ApiError) {
@@ -175,6 +176,7 @@ export function AuthClient() {
         });
       }
     } finally {
+      setIdentityToken('');
       setSubmitting(false);
     }
   }
@@ -360,6 +362,7 @@ export function AuthClient() {
                         name="email"
                         type="email"
                         autoComplete="email"
+                        maxLength={254}
                         required
                         value={email}
                         onChange={(event) => {
@@ -453,6 +456,10 @@ export function AuthClient() {
                       id={tokenId}
                       name="identityToken"
                       rows={4}
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="off"
                       required
                       value={identityToken}
                       onChange={(event) => {

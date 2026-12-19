@@ -304,12 +304,75 @@ export function formatBytes(bytes: number): string {
   return `${mb % 1 === 0 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
 }
 
+export function validateStorageUrl(rawUrl: string): URL {
+  const validUrl = HttpUrlSchema.parse(rawUrl);
+  const parsed = new URL(validUrl);
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new ApiError(
+      400,
+      'BAD_REQUEST',
+      'Storage URL must not contain embedded credentials.',
+      'client',
+    );
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new ApiError(
+      400,
+      'BAD_REQUEST',
+      'Storage URLs must use HTTPS in production.',
+      'client',
+    );
+  }
+  const configuredOrigin = process.env.NEXT_PUBLIC_STORAGE_ORIGIN?.trim();
+  if (configuredOrigin) {
+    let expected: URL;
+    try {
+      expected = new URL(configuredOrigin);
+    } catch {
+      throw new ApiError(
+        500,
+        'INTERNAL_ERROR',
+        'NEXT_PUBLIC_STORAGE_ORIGIN is invalid.',
+        'client',
+      );
+    }
+    if (
+      (expected.protocol !== 'http:' && expected.protocol !== 'https:') ||
+      expected.username !== '' ||
+      expected.password !== ''
+    ) {
+      throw new ApiError(
+        500,
+        'INTERNAL_ERROR',
+        'NEXT_PUBLIC_STORAGE_ORIGIN must be a valid HTTP(S) origin.',
+        'client',
+      );
+    }
+    if (process.env.NODE_ENV === 'production' && expected.protocol !== 'https:') {
+      throw new ApiError(
+        500,
+        'INTERNAL_ERROR',
+        'NEXT_PUBLIC_STORAGE_ORIGIN must use HTTPS in production.',
+        'client',
+      );
+    }
+    if (parsed.origin !== expected.origin) {
+      throw new ApiError(
+        400,
+        'BAD_REQUEST',
+        'Storage URL origin does not match configured storage origin.',
+        'client',
+      );
+    }
+  }
+  return parsed;
+}
+
 export function buildPdfViewerUrl(
   signedUrl: string,
   pageNumber?: number | null,
 ): string {
-  const validUrl = HttpUrlSchema.parse(signedUrl);
-  const parsed = new URL(validUrl);
+  const parsed = validateStorageUrl(signedUrl);
   if (
     typeof pageNumber === 'number' &&
     Number.isInteger(pageNumber) &&
@@ -379,7 +442,7 @@ export async function uploadFileToPresignedUrl(
   mime: (typeof ALLOWED_UPLOAD_MIMES)[number] = 'application/pdf',
   signal?: AbortSignal,
 ): Promise<void> {
-  const validUrl = HttpUrlSchema.parse(uploadUrl);
+  const validUrl = validateStorageUrl(uploadUrl).toString();
   if (!(ALLOWED_UPLOAD_MIMES as readonly string[]).includes(mime)) {
     throw new ApiError(
       400,

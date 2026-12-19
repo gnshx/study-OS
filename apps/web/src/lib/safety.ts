@@ -1,5 +1,6 @@
 import {
   AppealCreateSchema,
+  DataRequestSchema,
   IsoDateTimeSchema,
   ModerationActionSchema,
   ReportCreateSchema,
@@ -9,11 +10,33 @@ import {
   type AppealCreate,
   type ModerationAction,
   type ReportCreate,
+  type ReportReason,
   type ReportStatus,
 } from '@studyos/contracts';
 import { z } from 'zod';
 import { apiFetch } from './api-client';
 import { getSessionCsrfToken } from './session';
+
+export const SAFETY_QUERY_KEYS = {
+  myAppeals: ['appeals', 'mine'] as const,
+  myDataRequests: ['me', 'data-requests'] as const,
+};
+
+export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
+  harassment: 'Harassment or abusive behavior',
+  spam: 'Spam or unwanted solicitation',
+  inappropriate_content: 'Inappropriate content',
+  safety_concern: 'Safety concern',
+  impersonation: 'Impersonation',
+  copyright: 'Copyright issue',
+  other: 'Other',
+};
+
+export const AppealResolutionSchema = z
+  .string()
+  .trim()
+  .min(5, 'Resolution must be at least 5 characters.')
+  .max(1000, 'Resolution must be 1000 characters or fewer.');
 
 export const ReportSummarySchema = z.object({
   id: UuidSchema,
@@ -63,8 +86,9 @@ export async function listAdminReports(status?: ReportStatus) {
 }
 
 export async function actOnReport(reportId: string, input: ModerationAction, csrfToken?: string) {
+  const validReportId = UuidSchema.parse(reportId);
   const valid = ModerationActionSchema.parse(input);
-  return apiFetch(`/api/v1/admin/reports/${encodeURIComponent(reportId)}/actions`, {
+  return apiFetch(`/api/v1/admin/reports/${encodeURIComponent(validReportId)}/actions`, {
     method: 'POST',
     body: valid,
     csrfToken: csrfToken ?? getSessionCsrfToken(),
@@ -84,11 +108,20 @@ export async function listAdminAppeals() {
 }
 
 export async function reviewAppeal(appealId: string, resolution: string, csrfToken?: string) {
-  return apiFetch(`/api/v1/admin/appeals/${encodeURIComponent(appealId)}/review`, {
+  const validAppealId = UuidSchema.parse(appealId);
+  const validResolution = AppealResolutionSchema.parse(resolution);
+  return apiFetch(`/api/v1/admin/appeals/${encodeURIComponent(validAppealId)}/review`, {
     method: 'POST',
-    body: { resolution },
+    body: { resolution: validResolution },
     csrfToken: csrfToken ?? getSessionCsrfToken(),
     schema: AppealItemSchema,
+  });
+}
+
+export async function listMyAppeals(signal?: AbortSignal) {
+  return apiFetch('/api/v1/appeals/mine', {
+    schema: z.object({ data: z.array(AppealItemSchema) }),
+    signal,
   });
 }
 
@@ -99,5 +132,26 @@ export async function submitAppeal(input: AppealCreate, csrfToken?: string) {
     body: valid,
     csrfToken: csrfToken ?? getSessionCsrfToken(),
     schema: AppealItemSchema,
+  });
+}
+
+export async function listMyDataRequests(signal?: AbortSignal) {
+  return apiFetch('/api/v1/me/data-requests', {
+    schema: z.object({ data: z.array(DataRequestSchema) }),
+    signal,
+  });
+}
+
+export async function downloadDataExport(
+  dataRequestId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+) {
+  const validRequestId = UuidSchema.parse(dataRequestId);
+  return apiFetch(`/api/v1/me/data-requests/${encodeURIComponent(validRequestId)}/export`, {
+    method: 'POST',
+    csrfToken: csrfToken ?? getSessionCsrfToken(),
+    schema: z.record(z.string(), z.unknown()),
+    signal,
   });
 }

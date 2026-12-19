@@ -288,6 +288,10 @@ export function SpacesClient() {
                 <input
                   id={inviteTokenId}
                   type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={inviteToken}
                   onChange={(e) => setInviteToken(e.target.value)}
                   placeholder="Paste single-use invite token"
