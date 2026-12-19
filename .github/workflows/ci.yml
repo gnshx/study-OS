@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan tracked files for accidental secrets
+        run: |
+          set -euo pipefail
+          # Construct regexes dynamically so this workflow file never triggers itself.
+          PATTERN="AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"
+          if git grep -n -E "$PATTERN" -- . ':!*.env.example' ':!StudyOS-Blueprint.zip' ':!.github/workflows/ci.yml'; then
+            echo "::error::Potential secret detected in repository."
+            exit 1
+          fi
+          echo "No accidental secrets detected."
+
+  node:
+    name: Node, Postgres, Contracts & Build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: studyos
+          POSTGRES_USER: studyos
+          POSTGRES_PASSWORD: studyos_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U studyos -d studyos"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://studyos:studyos_ci_password@127.0.0.1:5432/studyos
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_MODE: dev_fixture
+      AUTH_DEV_FIXTURE_SECRET: ci-only-dev-fixture-secret-not-for-prod
+      INTERNAL_SERVICE_TOKEN: ci-only-internal-service-token-not-for-prod
+      EMBEDDING_MODEL_ID: det-hash-384-v1
+      EMBEDDING_DIM: "384"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Check OpenAPI contract drift
+        run: pnpm contracts:openapi -- --check
+
+      - name: Apply database migrations
+        run: pnpm db:migrate
+
+      - name: Verify no pending migrations
+        run: pnpm --filter @studyos/db migrate -- --check
+
+      - name: Run database schema tests
+        run: pnpm db:test
+
+      - name: Seed database (idempotency check)
+        run: |
+          pnpm db:seed
+          pnpm db:seed
+
+      - name: Run workspace tests
+        run: pnpm test
+
+      - name: Build workspace
+        run: pnpm build
+
+  ai-worker:
+    name: AI Worker (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv with Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies and run pytest
+        working-directory: services/ai-worker
+        run: |
+          uv sync --frozen || uv sync
+          uv run pytest

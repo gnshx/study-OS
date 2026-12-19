@@ -1,0 +1,84 @@
+:root {
+  color-scheme: light;
+
+  /* Color tokens (docs/02-UI-UX.md §3) */
+  --color-bg: #F6F7FB;
+  --color-surface: #FFFFFF;
+  --color-surface-alt: #EEF0F7;
+  --color-text: #172033;
+  --color-muted: #525F76;
+  --color-border: #D7DCE8;
+  --color-primary: #4F46E5;
+  --color-on-primary: #FFFFFF;
+  --color-success: #087C63;
+  --color-warning: #9A5700;
+  --color-danger: #BB263B;
+
+  /* Spacing scale (px) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* Border radii */
+  --radius-sm: 8px;
+  --radius-card: 12px;
+  --radius-modal: 16px;
+  --radius-full: 9999px;
+
+  /* Typography */
+  --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --text-page-title: 28px;
+  --leading-page-title: 36px;
+  --text-section: 20px;
+  --leading-section: 28px;
+  --text-body: 16px;
+  --leading-body: 24px;
+  --text-supporting: 14px;
+  --leading-supporting: 20px;
+  --text-meta: 12px;
+  --leading-meta: 16px;
+
+  /* Motion (restrained, <= 200ms) */
+  --duration-instant: 0ms;
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme="dark"],
+.dark {
+  color-scheme: dark;
+
+  --color-bg: #10131A;
+  --color-surface: #181C26;
+  --color-surface-alt: #242937;
+  --color-text: #F4F6FB;
+  --color-muted: #B4BDD0;
+  --color-border: #373F50;
+  --color-primary: #A5B4FC;
+  --color-on-primary: #171934;
+  --color-success: #5EEAD4;
+  --color-warning: #FBBF24;
+  --color-danger: #FCA5A5;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

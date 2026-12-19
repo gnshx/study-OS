@@ -1,0 +1,899 @@
+import { OpenApiGeneratorV31, OpenAPIRegistry } from '@asteasolutions/zod-to-openapi';
+import {
+  AiMessageCreateSchema,
+  AiThreadCreateSchema,
+  BuddyMemoryItemSchema,
+  BuddyProposalSchema,
+  GroundedAnswerSchema,
+  NotebookCreateSchema,
+} from './ai.js';
+import {
+  AuthBootstrapRequestSchema,
+  AuthBootstrapResponseSchema,
+  DataRequestCreateSchema,
+  DataRequestSchema,
+} from './auth.js';
+import {
+  ChannelSchema,
+  MessageCreateSchema,
+  MessageSchema,
+  MessageUpdateSchema,
+  ReadAckSchema,
+  WsEventSchema,
+} from './chat.js';
+import {
+  createPaginatedResponseSchema,
+  ErrorEnvelopeSchema,
+  HealthResponseSchema,
+  IdempotencyKeySchema,
+  IsoDateTimeSchema,
+  PaginationQuerySchema,
+  UuidSchema,
+} from './common.js';
+import {
+  BlockCreateSchema,
+  ConnectionActionSchema,
+  ConnectionCreateSchema,
+  ConnectionSchema,
+  DiscoverQuerySchema,
+} from './connection.js';
+import {
+  FocusReflectionSchema,
+  FocusSessionActionSchema,
+  FocusSessionCreateSchema,
+  FocusSessionSchema,
+  FocusSessionSnapshotSchema,
+} from './focus.js';
+import {
+  PrivateNoteCreateSchema,
+  ResourceLinkCreateSchema,
+  ResourceSchema,
+  ResourceUploadRequestSchema,
+  ShareResourceSchema,
+} from './library.js';
+import {
+  MilestoneCreateSchema,
+  MilestoneSchema,
+  MissionCreateSchema,
+  MissionSchema,
+  TaskCreateSchema,
+  TaskProgressUpdateSchema,
+  TaskSchema,
+} from './mission.js';
+import {
+  PreferencesUpdateSchema,
+  ProfileSchema,
+  ProfileUpdateSchema,
+  PublicProfileProjectionSchema,
+} from './profile.js';
+import { AppealCreateSchema, ModerationActionSchema, ReportCreateSchema } from './safety.js';
+import {
+  InviteCreateSchema,
+  JoinRequestActionSchema,
+  SpaceCreateSchema,
+  SpaceSchema,
+} from './space.js';
+import { z } from './zod.js';
+
+const IdParamSchema = z.object({ id: UuidSchema });
+const SpaceJoinRequestParamSchema = z.object({ id: UuidSchema, requestId: UuidSchema });
+const IdempotencyHeaderSchema = z.object({
+  'idempotency-key': IdempotencyKeySchema.optional(),
+});
+
+const PlannerQueryObjectSchema = z.object({
+  from: IsoDateTimeSchema,
+  to: IsoDateTimeSchema,
+  timezone: z.string().trim().min(1).max(64),
+});
+
+export interface OpenApiDocument {
+  openapi: string;
+  info: {
+    title: string;
+    version: string;
+    description?: string;
+  };
+  servers?: Array<{
+    url: string;
+    description?: string;
+  }>;
+  paths?: Record<string, unknown>;
+  components?: {
+    schemas?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+const ErrorResponses = {
+  400: {
+    description: 'Validation or malformed request error',
+    content: { 'application/json': { schema: ErrorEnvelopeSchema } },
+  },
+  401: {
+    description: 'Authentication required',
+    content: { 'application/json': { schema: ErrorEnvelopeSchema } },
+  },
+  403: {
+    description: 'Forbidden action',
+    content: { 'application/json': { schema: ErrorEnvelopeSchema } },
+  },
+  404: {
+    description: 'Resource not found or inaccessible',
+    content: { 'application/json': { schema: ErrorEnvelopeSchema } },
+  },
+  409: {
+    description: 'Version or idempotency conflict',
+    content: { 'application/json': { schema: ErrorEnvelopeSchema } },
+  },
+};
+
+export function buildOpenApiRegistry(): OpenAPIRegistry {
+  const registry = new OpenAPIRegistry();
+
+  // Register core reusable schemas
+  registry.register('ErrorEnvelope', ErrorEnvelopeSchema);
+  registry.register('HealthResponse', HealthResponseSchema);
+  registry.register('AuthBootstrapRequest', AuthBootstrapRequestSchema);
+  registry.register('AuthBootstrapResponse', AuthBootstrapResponseSchema);
+  registry.register('DataRequestCreate', DataRequestCreateSchema);
+  registry.register('DataRequest', DataRequestSchema);
+  registry.register('Profile', ProfileSchema);
+  registry.register('PublicProfileProjection', PublicProfileProjectionSchema);
+  registry.register('ProfileUpdate', ProfileUpdateSchema);
+  registry.register('PreferencesUpdate', PreferencesUpdateSchema);
+  registry.register('Mission', MissionSchema);
+  registry.register('MissionCreate', MissionCreateSchema);
+  registry.register('Milestone', MilestoneSchema);
+  registry.register('MilestoneCreate', MilestoneCreateSchema);
+  registry.register('Task', TaskSchema);
+  registry.register('TaskCreate', TaskCreateSchema);
+  registry.register('TaskProgressUpdate', TaskProgressUpdateSchema);
+  registry.register('FocusSession', FocusSessionSchema);
+  registry.register('FocusSessionSnapshot', FocusSessionSnapshotSchema);
+  registry.register('FocusSessionCreate', FocusSessionCreateSchema);
+  registry.register('FocusSessionAction', FocusSessionActionSchema);
+  registry.register('FocusReflection', FocusReflectionSchema);
+  registry.register('Space', SpaceSchema);
+  registry.register('SpaceCreate', SpaceCreateSchema);
+  registry.register('InviteCreate', InviteCreateSchema);
+  registry.register('JoinRequestAction', JoinRequestActionSchema);
+  registry.register('Connection', ConnectionSchema);
+  registry.register('ConnectionCreate', ConnectionCreateSchema);
+  registry.register('ConnectionAction', ConnectionActionSchema);
+  registry.register('BlockCreate', BlockCreateSchema);
+  registry.register('Channel', ChannelSchema);
+  registry.register('Message', MessageSchema);
+  registry.register('MessageCreate', MessageCreateSchema);
+  registry.register('MessageUpdate', MessageUpdateSchema);
+  registry.register('ReadAck', ReadAckSchema);
+  registry.register('WsEvent', WsEventSchema);
+  registry.register('Resource', ResourceSchema);
+  registry.register('ResourceUploadRequest', ResourceUploadRequestSchema);
+  registry.register('ResourceLinkCreate', ResourceLinkCreateSchema);
+  registry.register('PrivateNoteCreate', PrivateNoteCreateSchema);
+  registry.register('ShareResource', ShareResourceSchema);
+  registry.register('NotebookCreate', NotebookCreateSchema);
+  registry.register('AiThreadCreate', AiThreadCreateSchema);
+  registry.register('AiMessageCreate', AiMessageCreateSchema);
+  registry.register('GroundedAnswer', GroundedAnswerSchema);
+  registry.register('BuddyMemoryItem', BuddyMemoryItemSchema);
+  registry.register('BuddyProposal', BuddyProposalSchema);
+  registry.register('ReportCreate', ReportCreateSchema);
+  registry.register('ModerationAction', ModerationActionSchema);
+  registry.register('AppealCreate', AppealCreateSchema);
+
+  // Health
+  registry.registerPath({
+    method: 'get',
+    path: '/health',
+    tags: ['System'],
+    summary: 'Service health check',
+    responses: {
+      200: {
+        description: 'Service healthy',
+        content: { 'application/json': { schema: HealthResponseSchema } },
+      },
+      503: {
+        description: 'Service degraded',
+        content: { 'application/json': { schema: HealthResponseSchema } },
+      },
+    },
+  });
+
+  // Auth & Profile
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/auth/bootstrap',
+    tags: ['Auth'],
+    summary: 'Bootstrap internal user account with adult attestation and terms acceptance',
+    request: {
+      body: { content: { 'application/json': { schema: AuthBootstrapRequestSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Account bootstrapped',
+        content: { 'application/json': { schema: AuthBootstrapResponseSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/me',
+    tags: ['Profile'],
+    summary: 'Get authenticated user profile',
+    responses: {
+      200: {
+        description: 'Current user profile',
+        content: { 'application/json': { schema: ProfileSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/me/profile',
+    tags: ['Profile'],
+    summary: 'Update authenticated user profile',
+    request: {
+      body: { content: { 'application/json': { schema: ProfileUpdateSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated profile',
+        content: { 'application/json': { schema: ProfileSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/me/preferences',
+    tags: ['Profile'],
+    summary: 'Update authenticated user preferences and consent toggles',
+    request: {
+      body: { content: { 'application/json': { schema: PreferencesUpdateSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Preferences updated',
+        content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/me/data-requests',
+    tags: ['Privacy'],
+    summary: 'Create export or account deletion request',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: DataRequestCreateSchema } } },
+    },
+    responses: {
+      202: {
+        description: 'Data request queued',
+        content: { 'application/json': { schema: DataRequestSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Discovery & Connections
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/discover',
+    tags: ['Discovery'],
+    summary: 'Discover eligible study partners (public projections only)',
+    request: { query: DiscoverQuerySchema },
+    responses: {
+      200: {
+        description: 'Paginated public profile projections',
+        content: {
+          'application/json': {
+            schema: createPaginatedResponseSchema(PublicProfileProjectionSchema),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/connections',
+    tags: ['Connections'],
+    summary: 'List connections for authenticated user',
+    request: { query: PaginationQuerySchema },
+    responses: {
+      200: {
+        description: 'Paginated connections',
+        content: {
+          'application/json': { schema: createPaginatedResponseSchema(ConnectionSchema) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/connections',
+    tags: ['Connections'],
+    summary: 'Send connection request',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: ConnectionCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Connection request created',
+        content: { 'application/json': { schema: ConnectionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/connections/{id}/actions',
+    tags: ['Connections'],
+    summary: 'Transition connection status',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ConnectionActionSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated connection',
+        content: { 'application/json': { schema: ConnectionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/blocks',
+    tags: ['Safety'],
+    summary: 'Block another user',
+    request: {
+      body: { content: { 'application/json': { schema: BlockCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Block recorded',
+        content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Spaces
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/spaces',
+    tags: ['Spaces'],
+    summary: 'List authorized spaces',
+    request: { query: PaginationQuerySchema },
+    responses: {
+      200: {
+        description: 'Paginated spaces',
+        content: {
+          'application/json': { schema: createPaginatedResponseSchema(SpaceSchema) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces',
+    tags: ['Spaces'],
+    summary: 'Create a study space',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: SpaceCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Space created',
+        content: { 'application/json': { schema: SpaceSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/invites',
+    tags: ['Spaces'],
+    summary: 'Create space invite token (returned once)',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: InviteCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Invite created',
+        content: {
+          'application/json': {
+            schema: z.object({
+              id: UuidSchema,
+              token: z.string().min(1),
+              expiresAt: IsoDateTimeSchema,
+              maxUses: z.number().int().min(1),
+            }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/join-requests/{requestId}/actions',
+    tags: ['Spaces'],
+    summary: 'Approve or decline a join request',
+    request: {
+      params: SpaceJoinRequestParamSchema,
+      body: { content: { 'application/json': { schema: JoinRequestActionSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Join request updated',
+        content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Chat
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/channels/{id}/messages',
+    tags: ['Chat'],
+    summary: 'List messages in sequence order',
+    request: {
+      params: IdParamSchema,
+      query: PaginationQuerySchema,
+    },
+    responses: {
+      200: {
+        description: 'Paginated messages',
+        content: {
+          'application/json': { schema: createPaginatedResponseSchema(MessageSchema) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/channels/{id}/messages',
+    tags: ['Chat'],
+    summary: 'Post a message to a channel',
+    request: {
+      params: IdParamSchema,
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: MessageCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Message persisted',
+        content: { 'application/json': { schema: MessageSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'put',
+    path: '/api/v1/channels/{id}/read',
+    tags: ['Chat'],
+    summary: 'Advance monotonic read watermark',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ReadAckSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Read watermark acknowledged',
+        content: { 'application/json': { schema: ReadAckSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Missions & Planner
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/missions',
+    tags: ['Missions'],
+    summary: 'List authorized missions',
+    request: { query: PaginationQuerySchema },
+    responses: {
+      200: {
+        description: 'Paginated missions',
+        content: {
+          'application/json': { schema: createPaginatedResponseSchema(MissionSchema) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/missions',
+    tags: ['Missions'],
+    summary: 'Create a personal or space mission',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: MissionCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Mission created',
+        content: { 'application/json': { schema: MissionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/missions/{id}/milestones',
+    tags: ['Missions'],
+    summary: 'Create milestone in mission',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: MilestoneCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Milestone created',
+        content: { 'application/json': { schema: MilestoneSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/milestones/{id}/tasks',
+    tags: ['Missions'],
+    summary: 'Create task in milestone',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: TaskCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Task created',
+        content: { 'application/json': { schema: TaskSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'put',
+    path: '/api/v1/tasks/{id}/progress',
+    tags: ['Missions'],
+    summary: 'Update authenticated user progress on a task',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: TaskProgressUpdateSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Task progress updated',
+        content: {
+          'application/json': {
+            schema: z.object({
+              taskId: UuidSchema,
+              state: z.enum(['todo', 'in_progress', 'done']),
+              version: z.number().int().min(1),
+            }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/planner',
+    tags: ['Planner'],
+    summary: 'Get authorized due tasks and upcoming sessions for date range',
+    request: { query: PlannerQueryObjectSchema },
+    responses: {
+      200: {
+        description: 'Planner agenda',
+        content: {
+          'application/json': {
+            schema: z.object({
+              tasks: z.array(TaskSchema),
+              sessions: z.array(FocusSessionSchema),
+            }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Focus Sessions
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/sessions',
+    tags: ['Focus'],
+    summary: 'Create focus session',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: FocusSessionCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Focus session created',
+        content: { 'application/json': { schema: FocusSessionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/sessions/{id}/actions',
+    tags: ['Focus'],
+    summary: 'Transition focus session timer state',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: FocusSessionActionSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated session snapshot',
+        content: { 'application/json': { schema: FocusSessionSnapshotSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'put',
+    path: '/api/v1/sessions/{id}/reflection',
+    tags: ['Focus'],
+    summary: 'Save private session reflection',
+    request: {
+      params: IdParamSchema,
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: FocusReflectionSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Reflection saved',
+        content: { 'application/json': { schema: FocusReflectionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Library
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/uploads',
+    tags: ['Library'],
+    summary: 'Initiate PDF resource upload',
+    request: {
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: ResourceUploadRequestSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Upload target issued',
+        content: {
+          'application/json': {
+            schema: z.object({
+              resourceId: UuidSchema,
+              versionId: UuidSchema,
+              uploadKey: z.string().min(1),
+              uploadUrl: z.string().url(),
+              expiresAt: IsoDateTimeSchema,
+            }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/links',
+    tags: ['Library'],
+    summary: 'Save http/https reference link',
+    request: {
+      body: { content: { 'application/json': { schema: ResourceLinkCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Link resource created',
+        content: { 'application/json': { schema: ResourceSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/{id}/notes',
+    tags: ['Library'],
+    summary: 'Create private note on resource',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: PrivateNoteCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Private note saved',
+        content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/{id}/share',
+    tags: ['Library'],
+    summary: 'Copy-on-share private resource into authorized space',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ShareResourceSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Shared copy created',
+        content: { 'application/json': { schema: ResourceSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Notebooks & AI
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/notebooks',
+    tags: ['AI'],
+    summary: 'Create personal or space notebook',
+    request: {
+      body: { content: { 'application/json': { schema: NotebookCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Notebook created',
+        content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/notebooks/{id}/threads',
+    tags: ['AI'],
+    summary: 'Create personal Q&A or Buddy thread',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: AiThreadCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Thread created',
+        content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/threads/{id}/messages',
+    tags: ['AI'],
+    summary: 'Submit AI question job',
+    request: {
+      params: IdParamSchema,
+      headers: IdempotencyHeaderSchema,
+      body: { content: { 'application/json': { schema: AiMessageCreateSchema } } },
+    },
+    responses: {
+      202: {
+        description: 'AI job queued',
+        content: { 'application/json': { schema: z.object({ jobId: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Safety & Moderation
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/reports',
+    tags: ['Safety'],
+    summary: 'Submit safety report',
+    request: {
+      body: { content: { 'application/json': { schema: ReportCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Report acknowledged',
+        content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/admin/reports/{id}/actions',
+    tags: ['Moderation'],
+    summary: 'Record staff moderation action with audit reason',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ModerationActionSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Moderation action recorded',
+        content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/appeals',
+    tags: ['Safety'],
+    summary: 'Appeal a moderation action',
+    request: {
+      body: { content: { 'application/json': { schema: AppealCreateSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Appeal submitted',
+        content: { 'application/json': { schema: z.object({ id: UuidSchema }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  return registry;
+}
+
+export function buildOpenApiDocument(): OpenApiDocument {
+  const registry = buildOpenApiRegistry();
+  const generator = new OpenApiGeneratorV31(registry.definitions);
+  return generator.generateDocument({
+    openapi: '3.1.0',
+    info: {
+      title: 'StudyOS API',
+      version: '0.1.0',
+      description: 'StudyOS v1 REST contract generated from @studyos/contracts Zod schemas.',
+    },
+    servers: [{ url: 'http://localhost:4000', description: 'Local development API' }],
+  }) as unknown as OpenApiDocument;
+}

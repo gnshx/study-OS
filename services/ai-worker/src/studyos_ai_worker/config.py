@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+AppEnv = Literal["development", "test", "staging", "production"]
+MIN_PROD_TOKEN_LENGTH = 24
+
+
+class WorkerSettings(BaseSettings):
+    """Runtime configuration for the isolated StudyOS AI & ingestion worker."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="",
+        case_sensitive=True,
+        extra="ignore",
+    )
+
+    APP_ENV: AppEnv = "development"
+    INTERNAL_SERVICE_TOKEN: str = Field(default="", repr=False)
+
+    EMBEDDING_MODEL_ID: str = Field(default="det-hash-384-v1", min_length=1)
+    EMBEDDING_DIM: int = Field(default=384, ge=8, le=4096)
+
+    MAX_PDF_BYTES: int = Field(default=20 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+    MAX_PDF_PAGES: int = Field(default=200, ge=1, le=2000)
+
+    CHUNK_TARGET_TOKENS: int = Field(default=500, ge=1, le=4000)
+    CHUNK_OVERLAP_TOKENS: int = Field(default=80, ge=0, le=1000)
+
+    MAX_CONTEXT_TOKENS: int = Field(default=6000, ge=1, le=200_000)
+    MAX_OUTPUT_TOKENS: int = Field(default=1000, ge=1, le=32_000)
+
+    MAX_EMBED_BATCH_SIZE: int = Field(default=128, ge=1, le=512)
+    MIN_EVIDENCE_SUPPORT_RATIO: float = Field(default=0.35, ge=0.0, le=1.0)
+    MAX_CITATION_EXCERPT_CHARS: int = Field(default=400, ge=40, le=2000)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> WorkerSettings:
+        if not self.EMBEDDING_MODEL_ID.strip():
+            raise ValueError("EMBEDDING_MODEL_ID must not be blank.")
+
+        if self.CHUNK_OVERLAP_TOKENS >= self.CHUNK_TARGET_TOKENS:
+            raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_TARGET_TOKENS.")
+
+        if self.APP_ENV in ("staging", "production"):
+            if len(self.INTERNAL_SERVICE_TOKEN.strip()) < MIN_PROD_TOKEN_LENGTH:
+                raise ValueError(
+                    f"INTERNAL_SERVICE_TOKEN must be at least {MIN_PROD_TOKEN_LENGTH} "
+                    f"characters when APP_ENV={self.APP_ENV}."
+                )
+
+        return self

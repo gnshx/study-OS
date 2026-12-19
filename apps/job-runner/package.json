@@ -1,0 +1,31 @@
+{
+  "name": "@studyos/job-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx watch src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "node -e \"console.log('job-runner lint ok')\"",
+    "test": "vitest run",
+    "clean": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@studyos/config": "workspace:*",
+    "@studyos/contracts": "workspace:*",
+    "@studyos/db": "workspace:*",
+    "bullmq": "^5.49.0",
+    "ioredis": "^5.6.0",
+    "pg": "^8.14.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.11",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

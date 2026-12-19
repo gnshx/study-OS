@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "@studyos/design/tokens.css";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-canvas: var(--color-bg);
+  --color-panel: var(--color-surface);
+  --color-panel-alt: var(--color-surface-alt);
+  --color-ink: var(--color-text);
+  --color-ink-muted: var(--color-muted);
+  --color-line: var(--color-border);
+  --color-accent: var(--color-primary);
+  --color-on-accent: var(--color-on-primary);
+  --color-ok: var(--color-success);
+  --color-warn: var(--color-warning);
+  --color-err: var(--color-danger);
+
+  --font-ui: var(--font-sans);
+  --font-code: var(--font-mono);
+
+  --radius-control: var(--radius-sm);
+  --radius-panel: var(--radius-card);
+  --radius-dialog: var(--radius-modal);
+  --radius-pill: var(--radius-full);
+}
+
+@layer base {
+  html {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-size: var(--text-body);
+    line-height: var(--leading-body);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
