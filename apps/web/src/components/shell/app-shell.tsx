@@ -68,9 +68,8 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
   {
     key: 'library',
     label: 'Library',
-    href: '/coming-soon?module=library',
+    href: '/library',
     icon: Library,
-    roadmapEpic: 'EPIC-06',
   },
   {
     key: 'planner',
@@ -81,9 +80,8 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
   {
     key: 'buddy',
     label: 'Buddy',
-    href: '/coming-soon?module=buddy',
+    href: '/buddy',
     icon: Sparkles,
-    roadmapEpic: 'EPIC-08',
   },
   { key: 'settings', label: 'Settings', href: '/settings', icon: Settings },
 ];
@@ -148,7 +146,14 @@ export function AppShell({
           ? 'missions'
           : pathname === '/planner'
             ? 'planner'
-            : undefined);
+            : pathname === '/library' ||
+                pathname.startsWith('/resources/') ||
+                pathname === '/notebooks' ||
+                pathname.startsWith('/notebooks/')
+              ? 'library'
+              : pathname === '/buddy'
+                ? 'buddy'
+                : undefined);
 
   const resolvedName =
     displayName && displayName.trim().length > 0

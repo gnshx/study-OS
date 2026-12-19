@@ -6,11 +6,13 @@ import { NestFactory } from '@nestjs/core';
 import { type ApiEnv, createLogger, type Logger, parseApiEnv } from '@studyos/config';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import type { AiWorkerClientLike } from './ai/ai-worker-client.js';
 import { AppModule } from './app.module.js';
 import type { AuthVerifier } from './auth/auth-verifier.interface.js';
 import { createRequestContextMiddleware } from './common/request-context.js';
 import { GLOBAL_API_PREFIX, type RedisHealthChecker } from './config/tokens.js';
 import type { DatabaseService } from './database/database.service.js';
+import type { StorageAdapter } from './library/storage.service.js';
 
 export interface CreateAppOptions {
   env?: ApiEnv;
@@ -18,6 +20,8 @@ export interface CreateAppOptions {
   database?: DatabaseService;
   redisHealth?: RedisHealthChecker;
   authVerifier?: AuthVerifier;
+  storageService?: StorageAdapter;
+  aiWorkerClient?: AiWorkerClientLike;
 }
 
 export function parseCorsOrigins(rawCorsOrigin: string): string[] {
@@ -47,6 +51,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<INestAp
       database: options.database,
       redisHealth: options.redisHealth,
       authVerifier: options.authVerifier,
+      storageService: options.storageService,
+      aiWorkerClient: options.aiWorkerClient,
     }),
     {
       logger: false,

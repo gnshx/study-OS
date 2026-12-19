@@ -42,8 +42,8 @@ services:
       RUSTFS_ADDRESS: "0.0.0.0:9000"
       RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
       RUSTFS_CONSOLE_ENABLE: "true"
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-studyos_minio_dev}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-studyos_minio_dev_secret}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-studyos_minio_dev}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-studyos_minio_dev_secret}
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"

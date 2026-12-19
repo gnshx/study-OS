@@ -597,16 +597,41 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
                       <h2 id="reader-pane-heading">Reader &amp; AI Q&amp;A</h2>
                     </div>
                     <CardDescription>
-                      PDF reader and citation-grounded Q&amp;A arrive in Phase 4
-                      (EPIC-07 / EPIC-08).
+                      Open your private Library PDFs, personal notes, or
+                      source-grounded Knowledge Notebooks alongside this focus
+                      session.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent>
-                    <p className="rounded-[var(--radius-sm)] border border-dashed border-line bg-panel p-4 text-[14px] leading-[22px] text-ink-muted">
-                      No sample PDFs or simulated answers are displayed here.
-                      Use your own textbook, paper, or lecture slides alongside
-                      this calm server-timed focus workspace until the Library
-                      reader and source-grounded Q&amp;A ship.
+                  <CardContent className="space-y-4">
+                    <div className="flex flex-wrap gap-2.5">
+                      <a
+                        href="/library"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({
+                          variant: 'secondary',
+                          size: 'sm',
+                        })}
+                      >
+                        <BookOpen className="h-4 w-4" aria-hidden="true" />
+                        <span>Open Library</span>
+                      </a>
+                      <a
+                        href="/notebooks"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({
+                          variant: 'primary',
+                          size: 'sm',
+                        })}
+                      >
+                        <NotebookPen className="h-4 w-4" aria-hidden="true" />
+                        <span>Open Notebooks Q&amp;A</span>
+                      </a>
+                    </div>
+                    <p className="rounded-[var(--radius-sm)] border border-dashed border-line bg-panel p-4 text-[13px] leading-[20px] text-ink-muted">
+                      Links open in a new tab so your server-timed session and
+                      Exit Focus control stay uninterrupted here.
                     </p>
                   </CardContent>
                 </Card>

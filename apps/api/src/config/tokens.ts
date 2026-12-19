@@ -3,6 +3,8 @@ export const API_LOGGER = Symbol('API_LOGGER');
 export const DATABASE_SERVICE = Symbol('DATABASE_SERVICE');
 export const REDIS_HEALTH = Symbol('REDIS_HEALTH');
 export const AUTH_VERIFIER = Symbol('AUTH_VERIFIER');
+export const STORAGE_SERVICE = Symbol('STORAGE_SERVICE');
+export const AI_WORKER_CLIENT = Symbol('AI_WORKER_CLIENT');
 
 export const API_VERSION = '0.1.0';
 export const GLOBAL_API_PREFIX = 'api/v1';

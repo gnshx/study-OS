@@ -8,6 +8,9 @@ import {
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { type ApiEnv, createLogger, type Logger } from '@studyos/config';
 import { Redis } from 'ioredis';
+import { NotebooksController, ThreadsController } from './ai/ai.controller.js';
+import { AiService } from './ai/ai.service.js';
+import { AiWorkerClient, type AiWorkerClientLike } from './ai/ai-worker-client.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthService } from './auth/auth.service.js';
@@ -16,19 +19,26 @@ import {
   UnconfiguredOidcAuthVerifier,
 } from './auth/auth-verifier.interface.js';
 import { DevFixtureAuthVerifier } from './auth/dev-fixture-verifier.js';
+import { BuddyController } from './buddy/buddy.controller.js';
+import { BuddyService } from './buddy/buddy.service.js';
 import { HttpExceptionFilter } from './common/http-exception.filter.js';
 import {
+  AI_WORKER_CLIENT,
   API_ENV,
   API_LOGGER,
   AUTH_VERIFIER,
   DATABASE_SERVICE,
   REDIS_HEALTH,
+  STORAGE_SERVICE,
   type RedisHealthChecker,
 } from './config/tokens.js';
 import { DatabaseService } from './database/database.service.js';
 import { FocusController } from './focus/focus.controller.js';
 import { FocusService } from './focus/focus.service.js';
 import { HealthController } from './health/health.controller.js';
+import { LibraryController, NotesController } from './library/library.controller.js';
+import { LibraryService } from './library/library.service.js';
+import { type StorageAdapter, StorageService } from './library/storage.service.js';
 import { MeController } from './me/me.controller.js';
 import { MeService } from './me/me.service.js';
 import {
@@ -47,6 +57,8 @@ export interface AppModuleOptions {
   database?: DatabaseService;
   redisHealth?: RedisHealthChecker;
   authVerifier?: AuthVerifier;
+  storageService?: StorageAdapter;
+  aiWorkerClient?: AiWorkerClientLike;
 }
 
 export function createRedisHealthClient(redisUrl: string, logger: Logger): RedisHealthChecker {
@@ -136,6 +148,16 @@ export class AppModule {
             inject: [API_ENV],
           };
 
+    const storageServiceProvider =
+      options.storageService !== undefined
+        ? { provide: STORAGE_SERVICE, useValue: options.storageService }
+        : { provide: STORAGE_SERVICE, useClass: StorageService };
+
+    const aiWorkerClientProvider =
+      options.aiWorkerClient !== undefined
+        ? { provide: AI_WORKER_CLIENT, useValue: options.aiWorkerClient }
+        : { provide: AI_WORKER_CLIENT, useClass: AiWorkerClient };
+
     return {
       module: AppModule,
       controllers: [
@@ -148,6 +170,11 @@ export class AppModule {
         TasksController,
         PlannerController,
         FocusController,
+        LibraryController,
+        NotesController,
+        NotebooksController,
+        ThreadsController,
+        BuddyController,
       ],
       providers: [
         { provide: API_ENV, useValue: options.env },
@@ -155,17 +182,30 @@ export class AppModule {
         databaseProvider,
         redisHealthProvider,
         authVerifierProvider,
+        storageServiceProvider,
+        aiWorkerClientProvider,
         AuthService,
         MeService,
         MissionsService,
         FocusService,
         PlannerService,
+        LibraryService,
+        AiService,
+        BuddyService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },
         { provide: APP_GUARD, useClass: AuthGuard },
       ],
-      exports: [API_ENV, API_LOGGER, DATABASE_SERVICE, REDIS_HEALTH, AUTH_VERIFIER],
+      exports: [
+        API_ENV,
+        API_LOGGER,
+        DATABASE_SERVICE,
+        REDIS_HEALTH,
+        AUTH_VERIFIER,
+        STORAGE_SERVICE,
+        AI_WORKER_CLIENT,
+      ],
     };
   }
 }

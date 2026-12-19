@@ -1,7 +1,7 @@
 import { ErrorEnvelopeSchema, type ErrorCode } from '@studyos/contracts';
 import type { z } from 'zod';
 
-export const DEFAULT_API_BASE_URL = 'http://localhost:3001';
+export const DEFAULT_API_BASE_URL = 'http://localhost:4000';
 export const CSRF_COOKIE_NAME = 'studyos_csrf';
 export const CSRF_HEADER_NAME = 'X-CSRF-Token';
 
