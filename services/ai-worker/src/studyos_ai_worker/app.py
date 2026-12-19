@@ -4,22 +4,35 @@ import base64
 import binascii
 import hashlib
 import logging
+import re
+from collections import deque
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from studyos_ai_worker.chunker import chunk_pages
-from studyos_ai_worker.config import WorkerSettings
+from studyos_ai_worker.config import (
+    DEFAULT_MAX_EMBED_ITEM_CHARS,
+    DEFAULT_MIN_CHUNK_TARGET_TOKENS,
+    WorkerSettings,
+)
 from studyos_ai_worker.embedder import DeterministicHashEmbedder
 from studyos_ai_worker.pdf_parser import PdfParseError, parse_pdf_bytes
 from studyos_ai_worker.security import require_service_token
 from studyos_ai_worker.verifier import AuthorizedChunk, verify_grounded_answer
 
 logger = logging.getLogger("studyos_ai_worker")
+
+MAX_CONTENT_BASE64_LENGTH = 28 * 1024 * 1024
+_PARSE_AND_CHUNK_PATH = "/internal/v1/parse-and-chunk"
+_UNSAFE_FILENAME_CHARS_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+)
 
 
 def _error_response(http_status: int, code: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -31,10 +44,98 @@ def _error_response(http_status: int, code: str, message: str, headers: dict[str
 
 
 def _sanitize_filename(raw_name: str) -> str:
-    candidate = PurePosixPath(raw_name.replace("\\", "/")).name.strip()
+    cleaned = _UNSAFE_FILENAME_CHARS_RE.sub("", raw_name).replace("\\", "/")
+    candidate = PurePosixPath(cleaned).name.strip()
+    candidate = _UNSAFE_FILENAME_CHARS_RE.sub("", candidate)
     if not candidate or candidate in (".", ".."):
         return "document.pdf"
     return candidate[:255]
+
+
+class _RequestBodyLimitMiddleware:
+    """Pure ASGI middleware enforcing per-route request byte limits before buffering."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_pdf_bytes: int,
+        max_json_bytes: int,
+        pdf_path: str = _PARSE_AND_CHUNK_PATH,
+    ) -> None:
+        self.app = app
+        self.max_pdf_bytes = max_pdf_bytes
+        self.max_json_bytes = max_json_bytes
+        self.pdf_path = pdf_path
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        limit = self.max_pdf_bytes if scope.get("path") == self.pdf_path else self.max_json_bytes
+        content_length_headers = [
+            val for key, val in scope.get("headers", ()) if key.lower() == b"content-length"
+        ]
+        if len(content_length_headers) > 1:
+            response = _error_response(
+                status.HTTP_400_BAD_REQUEST,
+                "INVALID_CONTENT_LENGTH",
+                "Multiple Content-Length headers are not permitted.",
+            )
+            await response(scope, receive, send)
+            return
+
+        if len(content_length_headers) == 1:
+            try:
+                raw_len = content_length_headers[0].decode("ascii").strip()
+            except UnicodeDecodeError:
+                raw_len = ""
+            if not raw_len.isdigit():
+                response = _error_response(
+                    status.HTTP_400_BAD_REQUEST,
+                    "INVALID_CONTENT_LENGTH",
+                    "Invalid Content-Length header.",
+                )
+                await response(scope, receive, send)
+                return
+            if int(raw_len) > limit:
+                response = _error_response(
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    "PAYLOAD_TOO_LARGE",
+                    "Request body exceeds the maximum allowed size.",
+                )
+                await response(scope, receive, send)
+                return
+
+        buffered: deque[Message] = deque()
+        bytes_seen = 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                buffered.append(message)
+                break
+            body_chunk = message.get("body", b"")
+            bytes_seen += len(body_chunk)
+            if bytes_seen > limit:
+                buffered.clear()
+                response = _error_response(
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    "PAYLOAD_TOO_LARGE",
+                    "Request body exceeds the maximum allowed size.",
+                )
+                await response(scope, receive, send)
+                return
+            buffered.append(message)
+            if not message.get("more_body", False):
+                break
+
+        async def _replay_receive() -> Message:
+            if buffered:
+                return buffered.popleft()
+            return await receive()
+
+        await self.app(scope, _replay_receive, send)
 
 
 class HealthResponse(BaseModel):
@@ -50,8 +151,12 @@ class ParseAndChunkRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     filename: str = Field(min_length=1, max_length=255)
-    content_base64: str = Field(alias="contentBase64", min_length=1)
-    chunk_target_tokens: int | None = Field(default=None, alias="chunkTargetTokens", ge=1, le=4000)
+    content_base64: str = Field(
+        alias="contentBase64", min_length=1, max_length=MAX_CONTENT_BASE64_LENGTH
+    )
+    chunk_target_tokens: int | None = Field(
+        default=None, alias="chunkTargetTokens", ge=DEFAULT_MIN_CHUNK_TARGET_TOKENS, le=4000
+    )
     chunk_overlap_tokens: int | None = Field(default=None, alias="chunkOverlapTokens", ge=0, le=1000)
 
 
@@ -90,7 +195,9 @@ class ParseAndChunkResponse(BaseModel):
 class EmbedRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    texts: list[str] = Field(min_length=1, max_length=128)
+    texts: list[Annotated[str, Field(max_length=DEFAULT_MAX_EMBED_ITEM_CHARS)]] = Field(
+        min_length=1, max_length=128
+    )
 
 
 class EmbedResponse(BaseModel):
@@ -112,13 +219,21 @@ class AuthorizedChunkInput(BaseModel):
     text: str = Field(max_length=50_000)
     heading: str | None = Field(default=None, max_length=256)
 
+    @model_validator(mode="after")
+    def _validate_page_range(self) -> AuthorizedChunkInput:
+        if self.page_end < self.page_start:
+            raise ValueError("pageEnd must be greater than or equal to pageStart.")
+        return self
+
 
 class VerifyAnswerRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     raw_status: str = Field(alias="rawStatus", max_length=32)
     answer_text: str = Field(alias="answerText", max_length=20_000)
-    cited_chunk_ids: list[str] = Field(alias="citedChunkIds", max_length=64)
+    cited_chunk_ids: list[Annotated[str, Field(max_length=128)]] = Field(
+        alias="citedChunkIds", max_length=64
+    )
     authorized_chunks: list[AuthorizedChunkInput] = Field(alias="authorizedChunks", max_length=64)
     min_support_ratio: float | None = Field(default=None, alias="minSupportRatio", ge=0.0, le=1.0)
 
@@ -163,6 +278,11 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.state.embedder = embedder
+    app.add_middleware(
+        _RequestBodyLimitMiddleware,
+        max_pdf_bytes=resolved_settings.MAX_REQUEST_BYTES_PDF,
+        max_json_bytes=resolved_settings.MAX_REQUEST_BYTES_JSON,
+    )
 
     @app.exception_handler(HTTPException)
     async def _http_exc_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -189,7 +309,7 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
         )
 
     @app.get("/healthz", response_model=HealthResponse, response_model_by_alias=True)
-    def healthz() -> HealthResponse:
+    async def healthz() -> HealthResponse:
         cfg: WorkerSettings = app.state.settings
         return HealthResponse(
             status="ok",
@@ -210,7 +330,7 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
         max_b64_len = ((cfg.MAX_PDF_BYTES + 2) // 3) * 4 + 4096
         if len(payload.content_base64) > max_b64_len:
             return _error_response(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status.HTTP_413_CONTENT_TOO_LARGE,
                 "FILE_TOO_LARGE",
                 f"Encoded PDF payload exceeds the maximum allowed size of {cfg.MAX_PDF_BYTES} bytes.",
             )
@@ -225,17 +345,34 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
                 "contentBase64 is not valid base64 data.",
             )
 
-        target_tokens = payload.chunk_target_tokens or cfg.CHUNK_TARGET_TOKENS
+        target_tokens = (
+            payload.chunk_target_tokens
+            if payload.chunk_target_tokens is not None
+            else cfg.CHUNK_TARGET_TOKENS
+        )
         overlap_tokens = (
             payload.chunk_overlap_tokens
             if payload.chunk_overlap_tokens is not None
             else cfg.CHUNK_OVERLAP_TOKENS
         )
+        if target_tokens < cfg.MIN_CHUNK_TARGET_TOKENS:
+            return _error_response(
+                422,
+                "INVALID_CHUNKING_PARAMS",
+                f"chunkTargetTokens must be at least {cfg.MIN_CHUNK_TARGET_TOKENS}.",
+            )
         if overlap_tokens >= target_tokens:
             return _error_response(
                 422,
                 "INVALID_CHUNKING_PARAMS",
                 "chunkOverlapTokens must be smaller than chunkTargetTokens.",
+            )
+        min_step = max(16, target_tokens // 4)
+        if (target_tokens - overlap_tokens) < min_step:
+            return _error_response(
+                422,
+                "INVALID_CHUNKING_PARAMS",
+                f"Chunk step (chunkTargetTokens - chunkOverlapTokens) must be at least {min_step}.",
             )
 
         try:
@@ -247,17 +384,21 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
         except PdfParseError as exc:
             logger.info("pdf_parse_rejected code=%s size_bytes=%d", exc.code, len(raw_bytes))
             http_status = (
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                status.HTTP_413_CONTENT_TOO_LARGE
                 if exc.code == "FILE_TOO_LARGE"
                 else 422
             )
             return _error_response(http_status, exc.code, exc.message)
 
-        chunks = chunk_pages(
-            parsed.pages,
-            target_tokens=target_tokens,
-            overlap_tokens=overlap_tokens,
-        )
+        try:
+            chunks = chunk_pages(
+                parsed.pages,
+                target_tokens=target_tokens,
+                overlap_tokens=overlap_tokens,
+                max_chunks=cfg.MAX_CHUNKS_PER_DOCUMENT,
+            )
+        except ValueError as exc:
+            return _error_response(422, "INVALID_CHUNKING_PARAMS", str(exc))
         sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
         safe_name = _sanitize_filename(payload.filename)
 
@@ -307,6 +448,12 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
                 "BATCH_TOO_LARGE",
                 f"Batch size exceeds limit of {cfg.MAX_EMBED_BATCH_SIZE}.",
             )
+        if any(len(text) > cfg.MAX_EMBED_ITEM_CHARS for text in payload.texts):
+            return _error_response(
+                422,
+                "TEXT_TOO_LONG",
+                f"Each text item must be at most {cfg.MAX_EMBED_ITEM_CHARS} characters.",
+            )
 
         active_embedder: DeterministicHashEmbedder = app.state.embedder
         vectors = active_embedder.embed_texts(payload.texts)
@@ -348,16 +495,17 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
                 heading=item.heading,
             )
 
+        effective_min_support = (
+            max(cfg.MIN_EVIDENCE_SUPPORT_RATIO, payload.min_support_ratio)
+            if payload.min_support_ratio is not None
+            else cfg.MIN_EVIDENCE_SUPPORT_RATIO
+        )
         result = verify_grounded_answer(
             raw_status=payload.raw_status,
             answer_text=payload.answer_text,
             cited_chunk_ids=payload.cited_chunk_ids,
             authorized_chunks_by_id=authorized_by_id,
-            min_support_ratio=(
-                payload.min_support_ratio
-                if payload.min_support_ratio is not None
-                else cfg.MIN_EVIDENCE_SUPPORT_RATIO
-            ),
+            min_support_ratio=effective_min_support,
             max_excerpt_chars=cfg.MAX_CITATION_EXCERPT_CHARS,
         )
         logger.info(

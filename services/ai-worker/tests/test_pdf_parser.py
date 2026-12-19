@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import io
 
+import pypdf
 import pytest
 from pypdf import PdfWriter
+from pypdf.errors import DependencyError, LimitReachedError, ParseError
 from pypdf.generic import (
     DecodedStreamObject,
     DictionaryObject,
     NameObject,
 )
 
+from studyos_ai_worker import pdf_parser
 from studyos_ai_worker.pdf_parser import PdfParseError, parse_pdf_bytes
 
 
@@ -98,3 +101,59 @@ def test_rejects_encrypted_pdf() -> None:
     with pytest.raises(PdfParseError) as exc_info:
         parse_pdf_bytes(pdf_bytes, max_bytes=1024 * 1024, max_pages=10)
     assert exc_info.value.code == "ENCRYPTED_PDF"
+
+
+def test_applies_hardened_pypdf_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed: dict[str, object] = {}
+
+    class _FakePage:
+        def extract_text(self) -> str:
+            cfg = pypdf.get_configuration()
+            observed["zlib_max"] = cfg.zlib_maximum_output_length
+            observed["ascii85_max"] = cfg.ascii85_maximum_output_length
+            observed["jbig2dec"] = cfg.jbig2dec_binary
+            return "safe text"
+
+    class _FakeReader:
+        is_encrypted = False
+        pages = [_FakePage()]
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+    monkeypatch.setattr(pdf_parser, "PdfReader", _FakeReader)
+    parsed = parse_pdf_bytes(b"%PDF-1.7\nfake", max_bytes=1024, max_pages=10)
+    assert parsed.page_count == 1
+    assert observed["zlib_max"] == 10_000_000
+    assert observed["ascii85_max"] == 16_000_000
+    assert observed["jbig2dec"] is None
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (LimitReachedError("stream limit"), "FILE_TOO_LARGE"),
+        (ParseError("bad syntax"), "CORRUPT_PDF"),
+        (DependencyError("missing codec"), "CORRUPT_PDF"),
+    ],
+)
+def test_maps_pypdf_errors_to_typed_pdf_parse_error(
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+    expected_code: str,
+) -> None:
+    class _ExplodingPage:
+        def extract_text(self) -> str:
+            raise exc
+
+    class _FakeReader:
+        is_encrypted = False
+        pages = [_ExplodingPage()]
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+    monkeypatch.setattr(pdf_parser, "PdfReader", _FakeReader)
+    with pytest.raises(PdfParseError) as exc_info:
+        parse_pdf_bytes(b"%PDF-1.7\nfake", max_bytes=1024, max_pages=10)
+    assert exc_info.value.code == expected_code

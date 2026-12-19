@@ -7,6 +7,13 @@ from studyos_ai_worker.config import WorkerSettings
 from studyos_ai_worker.security import verify_service_token
 
 
+def test_default_app_env_is_production_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("INTERNAL_SERVICE_TOKEN", raising=False)
+    with pytest.raises(ValidationError):
+        WorkerSettings(_env_file=None)
+
+
 def test_prod_rejects_empty_or_short_token() -> None:
     with pytest.raises(ValidationError):
         WorkerSettings(APP_ENV="production", INTERNAL_SERVICE_TOKEN="")
@@ -17,10 +24,16 @@ def test_prod_rejects_empty_or_short_token() -> None:
     with pytest.raises(ValidationError):
         WorkerSettings(APP_ENV="staging", INTERNAL_SERVICE_TOKEN="x" * 23)
 
+    with pytest.raises(ValidationError):
+        WorkerSettings(APP_ENV="production", INTERNAL_SERVICE_TOKEN="   " + " " * 30)
+
+    with pytest.raises(ValidationError):
+        WorkerSettings(APP_ENV="production", INTERNAL_SERVICE_TOKEN="   " + "x" * 23 + "   ")
+
 
 def test_prod_accepts_strong_token() -> None:
     token = "s" * 24
-    settings = WorkerSettings(APP_ENV="production", INTERNAL_SERVICE_TOKEN=token)
+    settings = WorkerSettings(APP_ENV="production", INTERNAL_SERVICE_TOKEN=f"  {token}  ")
     assert settings.APP_ENV == "production"
     assert settings.INTERNAL_SERVICE_TOKEN == token
     assert token not in repr(settings)
@@ -29,6 +42,14 @@ def test_prod_accepts_strong_token() -> None:
 def test_overlap_must_be_less_than_target() -> None:
     with pytest.raises(ValidationError):
         WorkerSettings(APP_ENV="test", CHUNK_TARGET_TOKENS=100, CHUNK_OVERLAP_TOKENS=100)
+
+
+def test_chunk_target_and_step_floor_enforced() -> None:
+    with pytest.raises(ValidationError):
+        WorkerSettings(APP_ENV="test", CHUNK_TARGET_TOKENS=16, CHUNK_OVERLAP_TOKENS=0)
+
+    with pytest.raises(ValidationError):
+        WorkerSettings(APP_ENV="test", CHUNK_TARGET_TOKENS=100, CHUNK_OVERLAP_TOKENS=80)
 
 
 def test_verify_service_token_missing_and_bad_and_valid() -> None:

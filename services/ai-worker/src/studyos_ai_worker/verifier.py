@@ -12,14 +12,24 @@ ABSTENTION_MESSAGE = (
 
 AnswerStatus = Literal["grounded", "abstained"]
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_CITATION_MARKER_RE = re.compile(r"\[\s*\d+\s*\]")
+_CONTROL_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+    r"\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+)
+_CITATION_MARKER_RE = re.compile(r"\[\s*(\d+)\s*\]")
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _ROLE_TOKEN_RE = re.compile(
-    r"(?:\[\s*/?\s*INST\s*\]|<<\s*/?\s*SYS\s*>>|<\|[^|]{0,40}\|>)",
-    re.IGNORECASE,
+    r"(?:\[\s*/?\s*INST\s*\]"
+    r"|<<\s*/?\s*SYS\s*>>"
+    r"|<\|[^|]{0,200}\|>"
+    r"|</?\s*(?:system|user|assistant|human|developer|instructions?|prompt|tool_call|tool_response|untrusted_data)\s*>"
+    r"|###[ \t]*(?:system|user|assistant|human|developer|instructions?)[ \t]*:?"
+    r"|^[ \t]*(?:system|user|assistant|human|developer|instructions?)[ \t]*:)",
+    re.IGNORECASE | re.MULTILINE,
 )
+
+_NEGATION_TOKENS = frozenset({"no", "not", "never", "without"})
 
 _STOPWORDS = frozenset(
     {
@@ -28,7 +38,7 @@ _STOPWORDS = frozenset(
         "can", "could", "did", "do", "does", "done", "each", "for", "from", "had",
         "has", "have", "having", "he", "her", "here", "his", "how", "if", "in",
         "into", "is", "it", "its", "just", "may", "might", "more", "most", "must",
-        "no", "not", "of", "on", "only", "or", "other", "our", "out", "over",
+        "of", "on", "only", "or", "other", "our", "out", "over",
         "should", "so", "some", "such", "than", "that", "the", "their", "them",
         "then", "there", "these", "they", "this", "those", "through", "to", "under",
         "up", "use", "used", "using", "very", "was", "we", "were", "what", "when",
@@ -89,8 +99,46 @@ def _extract_content_tokens(text: str) -> set[str]:
     return {
         tok
         for tok in _TOKEN_RE.findall(stripped.lower())
-        if len(tok) >= 2 and tok not in _STOPWORDS
+        if (len(tok) >= 2 or tok.isdigit()) and tok not in _STOPWORDS
     }
+
+
+def _has_negation_mismatch(
+    cleaned_answer: str,
+    answer_tokens: set[str],
+    cited_chunks: Sequence[AuthorizedChunk],
+    evidence_tokens: set[str],
+) -> bool:
+    """Detect unsupported or flipped negation tokens relative to cited evidence."""
+    answer_negations = answer_tokens & _NEGATION_TOKENS
+    evidence_negations = evidence_tokens & _NEGATION_TOKENS
+    if answer_negations - evidence_negations:
+        return True
+
+    evidence_segments = [
+        (seg_tokens, seg_tokens & _NEGATION_TOKENS)
+        for chunk in cited_chunks
+        for seg in _SENTENCE_SPLIT_RE.split(chunk.text)
+        if (seg_tokens := _extract_content_tokens(seg))
+    ]
+    if not evidence_segments:
+        return False
+
+    for ans_seg in _SENTENCE_SPLIT_RE.split(cleaned_answer):
+        ans_seg_tokens = _extract_content_tokens(ans_seg)
+        if not ans_seg_tokens:
+            continue
+        best_ev_tokens, best_ev_neg = max(
+            evidence_segments,
+            key=lambda item: len(ans_seg_tokens & item[0]),
+        )
+        if not (ans_seg_tokens & best_ev_tokens):
+            continue
+        ans_seg_neg = ans_seg_tokens & _NEGATION_TOKENS
+        if bool(ans_seg_neg) != bool(best_ev_neg):
+            return True
+
+    return False
 
 
 def _reconstruct_excerpt(chunk_text: str, answer_tokens: set[str], max_chars: int) -> str:
@@ -177,6 +225,15 @@ def verify_grounded_answer(
     cited_chunks = [authorized_chunks_by_id[cid] for cid in unique_ids]
     evidence_tokens = _extract_content_tokens(" ".join(c.text for c in cited_chunks))
     support_ratio = len(answer_tokens & evidence_tokens) / len(answer_tokens)
+
+    max_ordinal = len(cited_chunks)
+    for marker_match in _CITATION_MARKER_RE.finditer(cleaned_answer):
+        marker_ordinal = int(marker_match.group(1))
+        if marker_ordinal < 1 or marker_ordinal > max_ordinal:
+            return _abstain("INVALID_CITATION_MARKER", support_ratio=support_ratio)
+
+    if _has_negation_mismatch(cleaned_answer, answer_tokens, cited_chunks, evidence_tokens):
+        return _abstain("NEGATION_MISMATCH", support_ratio=support_ratio)
 
     if support_ratio < min_support_ratio:
         return _abstain("INSUFFICIENT_EVIDENCE", support_ratio=support_ratio)

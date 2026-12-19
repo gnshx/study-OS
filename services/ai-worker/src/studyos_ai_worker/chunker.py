@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from studyos_ai_worker.pdf_parser import ParsedPage
+
+MIN_TARGET_TOKENS = 32
+DEFAULT_MAX_CHUNKS = 1000
 
 _TOKEN_RE = re.compile(r"\S+")
 _MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
@@ -76,16 +80,25 @@ def chunk_pages(
     *,
     target_tokens: int = 500,
     overlap_tokens: int = 80,
+    max_chunks: int = DEFAULT_MAX_CHUNKS,
 ) -> list[DocumentChunk]:
     """Deterministically chunk parsed pages with whitespace tokenization and overlap.
 
     `char_start` and `char_end` are 0-based, end-exclusive offsets into the canonical
     document string formed by joining page texts with `\\n\\n`.
     """
-    if target_tokens < 1:
-        raise ValueError("target_tokens must be at least 1.")
+    if target_tokens < MIN_TARGET_TOKENS:
+        raise ValueError(f"target_tokens must be at least {MIN_TARGET_TOKENS}.")
     if overlap_tokens < 0 or overlap_tokens >= target_tokens:
         raise ValueError("overlap_tokens must satisfy 0 <= overlap_tokens < target_tokens.")
+    min_step = max(16, target_tokens // 4)
+    step = target_tokens - overlap_tokens
+    if step < min_step:
+        raise ValueError(
+            f"Chunk step (target_tokens - overlap_tokens) must be at least {min_step}."
+        )
+    if max_chunks < 1:
+        raise ValueError("max_chunks must be at least 1.")
 
     if not pages:
         return []
@@ -124,15 +137,28 @@ def chunk_pages(
         return []
 
     full_text = "".join(parts)
-    step = target_tokens - overlap_tokens
+    total_tokens = len(tokens)
+    estimated_chunks = (
+        1
+        if total_tokens <= target_tokens
+        else 1 + math.ceil((total_tokens - target_tokens) / step)
+    )
+    if estimated_chunks > max_chunks:
+        raise ValueError(
+            f"Document produces {estimated_chunks} chunks, exceeding the maximum allowed {max_chunks}."
+        )
+
     chunks: list[DocumentChunk] = []
 
     heading_idx = 0
     active_heading: str | None = None
     start_idx = 0
-    total_tokens = len(tokens)
 
     while start_idx < total_tokens:
+        if len(chunks) >= max_chunks:
+            raise ValueError(
+                f"Document produces more than the maximum allowed {max_chunks} chunks."
+            )
         end_idx = min(start_idx + target_tokens, total_tokens)
         first_tok = tokens[start_idx]
         last_tok = tokens[end_idx - 1]

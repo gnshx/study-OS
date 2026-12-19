@@ -6,8 +6,16 @@ import zlib
 from dataclasses import dataclass
 from typing import Literal
 
-from pypdf import PdfReader
-from pypdf.errors import FileNotDecryptedError, PdfReadError, PdfStreamError
+from pypdf import PdfReader, apply_configuration
+from pypdf.errors import (
+    DependencyError,
+    FileNotDecryptedError,
+    LimitReachedError,
+    ParseError,
+    PdfReadError,
+    PdfStreamError,
+    PyPdfError,
+)
 
 PdfParseCode = Literal[
     "INVALID_MAGIC",
@@ -21,9 +29,43 @@ PdfParseCode = Literal[
 PDF_MAGIC_PREFIX = b"%PDF-"
 DEFAULT_MAX_EXTRACTED_CHARS = 5_000_000
 
+_SAFE_PYPDF_LIMITS: dict[str, int | str | None] = {
+    "maximum_declared_stream_length": 16_000_000,
+    "array_based_stream_maximum_output_length": 16_000_000,
+    "array_maximum_element_count": 20_000,
+    "dictionary_maximum_element_count": 20_000,
+    "jbig2_maximum_output_length": 10_000_000,
+    "lzw_maximum_output_length": 10_000_000,
+    "run_length_maximum_output_length": 10_000_000,
+    "zlib_maximum_output_length": 10_000_000,
+    "zlib_maximum_recovery_input_length": 1_000_000,
+    "brotli_maximum_output_length": 10_000_000,
+    "ascii85_maximum_output_length": 16_000_000,
+    "flate_maximum_columns": 50_000,
+    "flate_maximum_row_length": 500_000,
+    "image_maximum_buffer_size": 16_000_000,
+    "stream_filters_maximum_length": 8,
+    "stream_decoding_work_maximum_length": 32_000_000,
+    "stream_parsing_work_maximum_count": 500_000,
+    "xmp_maximum_input_length": 1_000_000,
+    "xmp_maximum_element_count": 10_000,
+    "xmp_maximum_nesting_depth": 32,
+    "page_tree_maximum_entries": 10_000,
+    "page_tree_maximum_depth": 32,
+    "page_tree_maximum_page_entries": 200_000,
+    "embedded_files_maximum_count": 10,
+    "embedded_files_maximum_output_length": 1_000_000,
+    "xform_maximum_invocations_per_extraction": 500,
+    "xfa_decoding_work_maximum_length": 10_000_000,
+    "jbig2dec_binary": None,
+}
+
 _CORRUPT_EXCEPTIONS = (
+    ParseError,
     PdfReadError,
     PdfStreamError,
+    PyPdfError,
+    DependencyError,
     ValueError,
     TypeError,
     KeyError,
@@ -90,54 +132,75 @@ def parse_pdf_bytes(
             "File does not begin with a valid %PDF- magic header.",
         )
 
-    try:
-        reader = PdfReader(io.BytesIO(data), strict=True)
-    except FileNotDecryptedError as exc:
-        raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.") from exc
-    except _CORRUPT_EXCEPTIONS as exc:
-        raise PdfParseError("CORRUPT_PDF", "PDF structure is malformed or unreadable.") from exc
-
-    if reader.is_encrypted:
-        raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.")
-
-    try:
-        page_count = len(reader.pages)
-    except FileNotDecryptedError as exc:
-        raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.") from exc
-    except _CORRUPT_EXCEPTIONS as exc:
-        raise PdfParseError("CORRUPT_PDF", "Unable to read PDF page catalog.") from exc
-
-    if page_count == 0:
-        raise PdfParseError("NO_EXTRACTABLE_TEXT", "PDF contains no pages or extractable text.")
-
-    if page_count > max_pages:
-        raise PdfParseError(
-            "TOO_MANY_PAGES",
-            f"PDF has {page_count} pages, exceeding the limit of {max_pages}.",
-        )
-
-    pages: list[ParsedPage] = []
-    total_chars = 0
-
-    for page_number in range(1, page_count + 1):
+    with apply_configuration(**_SAFE_PYPDF_LIMITS):
         try:
-            raw_text = reader.pages[page_number - 1].extract_text()
+            reader = PdfReader(io.BytesIO(data), strict=True)
         except FileNotDecryptedError as exc:
             raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.") from exc
-        except _CORRUPT_EXCEPTIONS as exc:
-            raise PdfParseError(
-                "CORRUPT_PDF",
-                f"Failed to decode content stream on page {page_number}.",
-            ) from exc
-
-        normalized = _normalize_extracted_text(raw_text)
-        total_chars += len(normalized)
-        if total_chars > max_extracted_chars:
+        except LimitReachedError as exc:
             raise PdfParseError(
                 "FILE_TOO_LARGE",
-                "Extracted PDF text exceeds the safety limit.",
+                "PDF exceeds safe parsing or decompression limits.",
+            ) from exc
+        except _CORRUPT_EXCEPTIONS as exc:
+            raise PdfParseError("CORRUPT_PDF", "PDF structure is malformed or unreadable.") from exc
+
+        if reader.is_encrypted:
+            raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.")
+
+        try:
+            page_count = len(reader.pages)
+        except FileNotDecryptedError as exc:
+            raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.") from exc
+        except LimitReachedError as exc:
+            raise PdfParseError(
+                "FILE_TOO_LARGE",
+                "PDF exceeds safe parsing or decompression limits.",
+            ) from exc
+        except _CORRUPT_EXCEPTIONS as exc:
+            raise PdfParseError("CORRUPT_PDF", "Unable to read PDF page catalog.") from exc
+
+        if page_count == 0:
+            raise PdfParseError("NO_EXTRACTABLE_TEXT", "PDF contains no pages or extractable text.")
+
+        if page_count > max_pages:
+            raise PdfParseError(
+                "TOO_MANY_PAGES",
+                f"PDF has {page_count} pages, exceeding the limit of {max_pages}.",
             )
-        pages.append(ParsedPage(page_number=page_number, text=normalized))
+
+        pages: list[ParsedPage] = []
+        total_chars = 0
+
+        for page_number in range(1, page_count + 1):
+            try:
+                raw_text = reader.pages[page_number - 1].extract_text()
+            except FileNotDecryptedError as exc:
+                raise PdfParseError("ENCRYPTED_PDF", "Encrypted PDFs are not supported.") from exc
+            except LimitReachedError as exc:
+                raise PdfParseError(
+                    "FILE_TOO_LARGE",
+                    f"Content stream on page {page_number} exceeds safe decompression limits.",
+                ) from exc
+            except DependencyError as exc:
+                raise PdfParseError(
+                    "CORRUPT_PDF",
+                    f"Page {page_number} requires an unsupported codec dependency.",
+                ) from exc
+            except _CORRUPT_EXCEPTIONS as exc:
+                raise PdfParseError(
+                    "CORRUPT_PDF",
+                    f"Failed to decode content stream on page {page_number}.",
+                ) from exc
+
+            normalized = _normalize_extracted_text(raw_text)
+            total_chars += len(normalized)
+            if total_chars > max_extracted_chars:
+                raise PdfParseError(
+                    "FILE_TOO_LARGE",
+                    "Extracted PDF text exceeds the safety limit.",
+                )
+            pages.append(ParsedPage(page_number=page_number, text=normalized))
 
     if all(not page.text.strip() for page in pages):
         raise PdfParseError(
