@@ -1,0 +1,13 @@
+node_modules/
+.pnpm-store/
+.venv/
+__pycache__/
+dist/
+build/
+.next/
+.turbo/
+coverage/
+package-lock.json
+pnpm-lock.yaml
+infra/data/
+StudyOS-Blueprint.zip
