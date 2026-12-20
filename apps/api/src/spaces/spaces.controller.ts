@@ -9,6 +9,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   type Channel,
@@ -24,9 +25,10 @@ import {
   UuidSchema,
   z,
 } from '@studyos/contracts';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
+import { extractIdempotencyKey, IdempotencyService } from '../common/idempotency.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   type InviteMetadata,
@@ -86,7 +88,10 @@ function requireActor(req: Request): Actor {
 
 @Controller('spaces')
 export class SpacesController {
-  public constructor(@Inject(SpacesService) private readonly spacesService: SpacesService) {}
+  public constructor(
+    @Inject(SpacesService) private readonly spacesService: SpacesService,
+    @Inject(IdempotencyService) private readonly idempotency: IdempotencyService,
+  ) {}
 
   @Get()
   public async listSpaces(
@@ -144,11 +149,22 @@ export class SpacesController {
   @HttpCode(200)
   public async joinSpace(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Param('id', new ZodValidationPipe(UuidSchema)) spaceId: string,
     @Body(new ZodValidationPipe(JoinSpaceBodySchema)) body: JoinSpaceBody,
   ) {
     const actor = requireActor(req);
-    return this.spacesService.joinSpace(actor.userId, spaceId, body.token);
+    const key = extractIdempotencyKey(req);
+    const outcome = await this.idempotency.execute({
+      actorId: actor.userId,
+      operation: `spaces.join:${spaceId}`,
+      key,
+      requestPayload: { spaceId, token: body.token ?? null },
+      successStatus: 200,
+      res,
+      handler: () => this.spacesService.joinSpace(actor.userId, spaceId, body.token),
+    });
+    return outcome.body;
   }
 
   @Get(':id/join-requests')

@@ -127,6 +127,10 @@ export function NotebookDetailClient({
   // Q&A composer state
   const [question, setQuestion] = useState('');
   const [questionError, setQuestionError] = useState<string | null>(null);
+  const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
+  const [localFeedback, setLocalFeedback] = useState<
+    Record<string, 'helpful' | 'needs_source'>
+  >({});
   const [asking, setAsking] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
   const [remainingDailyQueries, setRemainingDailyQueries] = useState<
@@ -215,17 +219,15 @@ export function NotebookDetailClient({
     }
   }
 
-  async function handleAskSubmit(
-    event: FormEvent<HTMLFormElement>,
-  ): Promise<void> {
-    event.preventDefault();
-    if (!notebook) {
+  async function submitQuestion(rawContent: string): Promise<void> {
+    if (!notebook || asking) {
       return;
     }
     setQuestionError(null);
+    setLastFailedQuestion(null);
 
     const parsed = AiMessageCreateSchema.safeParse({
-      content: question,
+      content: rawContent,
     });
     if (!parsed.success) {
       setQuestionError(
@@ -255,6 +257,7 @@ export function NotebookDetailClient({
         queryKey: AI_QUERY_KEYS.threadMessages(threadId),
       });
     } catch (error) {
+      setLastFailedQuestion(parsed.data.content);
       setQuestionError(
         error instanceof ApiError
           ? error.message
@@ -263,6 +266,13 @@ export function NotebookDetailClient({
     } finally {
       setAsking(false);
     }
+  }
+
+  async function handleAskSubmit(
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> {
+    event.preventDefault();
+    await submitQuestion(question);
   }
 
   const isUnauthorized =
@@ -689,6 +699,56 @@ export function NotebookDetailClient({
                               message.citations.length > 0 && (
                                 <CitationList citations={message.citations} />
                               )}
+
+                            {!isUser && (
+                              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px] text-ink-muted">
+                                <span>
+                                  {localFeedback[message.id] === 'helpful'
+                                    ? 'Saved locally: marked helpful & grounded (this tab only).'
+                                    : localFeedback[message.id] === 'needs_source'
+                                      ? 'Saved locally: flagged for better source coverage (this tab only).'
+                                      : 'Local note (not sent to server):'}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    aria-pressed={localFeedback[message.id] === 'helpful'}
+                                    onClick={() =>
+                                      setLocalFeedback((prev) => ({
+                                        ...prev,
+                                        [message.id]: 'helpful',
+                                      }))
+                                    }
+                                    className={cn(
+                                      'rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                                      localFeedback[message.id] === 'helpful'
+                                        ? 'border-ok/50 bg-ok/10 text-ink'
+                                        : 'border-line bg-panel text-ink-muted hover:text-ink',
+                                    )}
+                                  >
+                                    Helpful
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={localFeedback[message.id] === 'needs_source'}
+                                    onClick={() =>
+                                      setLocalFeedback((prev) => ({
+                                        ...prev,
+                                        [message.id]: 'needs_source',
+                                      }))
+                                    }
+                                    className={cn(
+                                      'rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                                      localFeedback[message.id] === 'needs_source'
+                                        ? 'border-warn/50 bg-warn/10 text-ink'
+                                        : 'border-line bg-panel text-ink-muted hover:text-ink',
+                                    )}
+                                  >
+                                    Needs better source
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </article>
                         );
                       })}
@@ -738,13 +798,28 @@ export function NotebookDetailClient({
                       </div>
 
                       {questionError && (
-                        <p
-                          id={questionErrorId}
-                          role="alert"
-                          className="mt-2 text-[13px] font-medium text-err"
-                        >
-                          {questionError}
-                        </p>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <p
+                            id={questionErrorId}
+                            role="alert"
+                            className="text-[13px] font-medium text-err"
+                          >
+                            {questionError}
+                          </p>
+                          {lastFailedQuestion && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={asking}
+                              onClick={() => {
+                                void submitQuestion(lastFailedQuestion);
+                              }}
+                            >
+                              Retry
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </form>
                   </CardContent>

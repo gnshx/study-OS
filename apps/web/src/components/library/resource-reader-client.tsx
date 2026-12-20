@@ -10,6 +10,7 @@ import {
   NotebookPen,
   Pencil,
   RefreshCw,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -21,6 +22,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
+import { ShareCopyModal } from '@/components/library/library-client';
 import {
   ResourceKindIcon,
   ResourceLifecycleBadge,
@@ -134,6 +136,8 @@ export function ResourceReaderClient({
   const [editError, setEditError] = useState<string | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
 
   const resource = detailQuery.data?.resource;
   const version = detailQuery.data?.version;
@@ -463,7 +467,30 @@ export function ResourceReaderClient({
                   </p>
                 </div>
               </div>
+              {resource.scope === 'personal' && resource.lifecycle !== 'deleted' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setShareNotice(null);
+                    setShareModalOpen(true);
+                  }}
+                >
+                  <Share2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Share copy to space</span>
+                </Button>
+              )}
             </header>
+
+            {shareNotice && (
+              <p
+                role="status"
+                className="rounded-[var(--radius-sm)] border border-ok/40 bg-panel-alt px-3.5 py-2.5 text-[13px] text-ok"
+              >
+                {shareNotice}
+              </p>
+            )}
 
             {/* Split Reader + Private Notes */}
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -639,6 +666,18 @@ export function ResourceReaderClient({
                         className="h-[68vh] min-h-[480px] w-full border-0 bg-canvas"
                       />
                     )}
+                    <p className="border-t border-line bg-panel-alt px-4 py-2.5 text-[12px] leading-[18px] text-ink-muted">
+                      Extracted text search is available via{' '}
+                      <Link
+                        href="/notebooks"
+                        className="font-medium text-accent hover:underline"
+                      >
+                        Knowledge Notebooks Q&amp;A
+                      </Link>{' '}
+                      (attach this ready resource to query its indexed passages with
+                      citations). Full-text transcript export in the reader is not
+                      enabled in this build.
+                    </p>
                   </Card>
                 )}
               </section>
@@ -916,6 +955,18 @@ export function ResourceReaderClient({
           </>
         )}
       </div>
+
+      <ShareCopyModal
+        resource={shareModalOpen && resource ? resource : null}
+        onClose={() => setShareModalOpen(false)}
+        onShared={(copied) => {
+          setShareModalOpen(false);
+          setShareNotice(
+            `Shared a copy "${copied.title}" to the selected space. Your original resource and notes remain private (Only me).`,
+          );
+          void queryClient.invalidateQueries({ queryKey: LIBRARY_QUERY_KEYS.resources });
+        }}
+      />
     </AppShell>
   );
 }

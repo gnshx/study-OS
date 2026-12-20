@@ -10,9 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
   CheckCircle2,
-  NotebookPen,
   Pause,
   Play,
   RefreshCw,
@@ -26,6 +24,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { FocusSplitPanes } from '@/components/focus/focus-split-panes';
 import { FocusScopeBadge, FocusStateBadge } from '@/components/missions/status-badges';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import {
@@ -700,94 +699,12 @@ export function FocusWorkspaceClient({ sessionId }: FocusWorkspaceClientProps) {
               </Card>
             </section>
 
-            {/* FocusOS Split Panes (02-UI-UX.md §6) */}
-            <div className="grid gap-5 lg:grid-cols-2">
-              <section aria-labelledby="reader-pane-heading">
-                <Card subtle className="h-full">
-                  <CardHeader>
-                    <div className="flex items-center gap-2 text-[14px] leading-[20px] font-semibold text-ink">
-                      <BookOpen
-                        className="h-4 w-4 text-accent"
-                        aria-hidden="true"
-                      />
-                      <h2 id="reader-pane-heading">Reader &amp; AI Q&amp;A</h2>
-                    </div>
-                    <CardDescription>
-                      Open your private Library PDFs, personal notes, or
-                      source-grounded Knowledge Notebooks alongside this focus
-                      session.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="flex flex-wrap gap-2.5">
-                      <a
-                        href="/library"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={buttonVariants({
-                          variant: 'secondary',
-                          size: 'sm',
-                        })}
-                      >
-                        <BookOpen className="h-4 w-4" aria-hidden="true" />
-                        <span>Open Library</span>
-                      </a>
-                      <a
-                        href="/notebooks"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={buttonVariants({
-                          variant: 'primary',
-                          size: 'sm',
-                        })}
-                      >
-                        <NotebookPen className="h-4 w-4" aria-hidden="true" />
-                        <span>Open Notebooks Q&amp;A</span>
-                      </a>
-                    </div>
-                    <p className="rounded-[var(--radius-sm)] border border-dashed border-line bg-panel p-4 text-[13px] leading-[20px] text-ink-muted">
-                      Links open in a new tab so your server-timed session and
-                      Exit Focus control stay uninterrupted here.
-                    </p>
-                  </CardContent>
-                </Card>
-              </section>
-
-              <section aria-labelledby="goal-pane-heading">
-                <Card className="h-full">
-                  <CardHeader>
-                    <div className="flex items-center gap-2 text-[14px] leading-[20px] font-semibold text-ink">
-                      <NotebookPen
-                        className="h-4 w-4 text-accent"
-                        aria-hidden="true"
-                      />
-                      <h2 id="goal-pane-heading">
-                        Session goal &amp; scratchpad
-                      </h2>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="rounded-[var(--radius-sm)] border border-line bg-panel-alt p-4">
-                      <p className="text-[12px] leading-[16px] font-medium text-ink-muted">
-                        Session goal
-                      </p>
-                      <p className="mt-1 text-[15px] leading-[22px] text-ink">
-                        {session.goal && session.goal.trim().length > 0
-                          ? session.goal
-                          : 'No specific goal was entered for this session.'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-[var(--radius-sm)] border border-line bg-canvas p-4 text-[13px] leading-[20px] text-ink-muted">
-                      Keep quick scratchpad notes locally, or open a resource in
-                      your Library to save persistent private notes (Only me).
-                      When this session ends, record your private reflection on
-                      the recap screen.
-                    </div>
-                  </CardContent>
-                </Card>
-              </section>
-            </div>
+            {/* FocusOS Embedded Split Panes */}
+            <FocusSplitPanes
+              session={session}
+              linkedResources={sessionQuery.data?.resources ?? []}
+              enabled={Boolean(meQuery.data && isValidSessionId)}
+            />
           </>
         )}
       </main>

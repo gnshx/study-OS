@@ -1,10 +1,12 @@
-import { Controller, Get, HttpCode, Inject, Param, Put, Query, Req } from '@nestjs/common';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Query, Req } from '@nestjs/common';
+import type { ApiEnv } from '@studyos/config';
 import { UuidSchema, z } from '@studyos/contracts';
 import type { Request } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
-import { DATABASE_SERVICE } from '../config/tokens.js';
+import { API_ENV, DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
 import { toIsoString } from '../me/profile-mappers.js';
 
@@ -14,6 +16,68 @@ const NotificationsQuerySchema = z.object({
     .default(false),
 });
 type NotificationsQuery = z.infer<typeof NotificationsQuerySchema>;
+
+export const PushDeviceRegisterSchema = z
+  .object({
+    token: z.string().trim().min(10).max(4096),
+    platform: z.enum(['android', 'ios', 'web']),
+  })
+  .strict();
+export type PushDeviceRegisterInput = z.infer<typeof PushDeviceRegisterSchema>;
+
+const PUSH_TOKEN_ENVELOPE_VERSION = 1;
+const PUSH_GCM_IV_LENGTH = 12;
+const PUSH_GCM_TAG_LENGTH = 16;
+let ephemeralDevPushKey: Buffer | null = null;
+
+export function resolvePushEncryptionKey(nodeEnv: string, rawKey?: string): Buffer {
+  const configured = (rawKey ?? process.env.PUSH_ENCRYPTION_KEY)?.trim();
+  if (configured && configured.length > 0) {
+    let decoded: Buffer;
+    if (/^[a-fA-F0-9]{64}$/.test(configured)) {
+      decoded = Buffer.from(configured, 'hex');
+    } else {
+      decoded = Buffer.from(configured, 'base64');
+    }
+    if (decoded.byteLength !== 32) {
+      throw new AppError(503, 'SERVICE_UNAVAILABLE', 'PUSH_ENCRYPTION_KEY must decode to 32 bytes');
+    }
+    return decoded;
+  }
+
+  if (nodeEnv === 'staging' || nodeEnv === 'production') {
+    throw new AppError(503, 'SERVICE_UNAVAILABLE', 'PUSH_ENCRYPTION_KEY is not configured');
+  }
+
+  if (ephemeralDevPushKey === null) {
+    ephemeralDevPushKey = randomBytes(32);
+  }
+  return ephemeralDevPushKey;
+}
+
+export function encryptPushToken(token: string, key: Buffer): Buffer {
+  const iv = randomBytes(PUSH_GCM_IV_LENGTH);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from([PUSH_TOKEN_ENVELOPE_VERSION]), iv, authTag, ciphertext]);
+}
+
+export function decryptPushToken(envelope: Buffer, key: Buffer): string {
+  const minLen = 1 + PUSH_GCM_IV_LENGTH + PUSH_GCM_TAG_LENGTH + 1;
+  if (envelope.byteLength < minLen || envelope[0] !== PUSH_TOKEN_ENVELOPE_VERSION) {
+    throw new Error('Invalid encrypted push token envelope');
+  }
+  const ivStart = 1;
+  const tagStart = ivStart + PUSH_GCM_IV_LENGTH;
+  const dataStart = tagStart + PUSH_GCM_TAG_LENGTH;
+  const iv = envelope.subarray(ivStart, tagStart);
+  const authTag = envelope.subarray(tagStart, dataStart);
+  const ciphertext = envelope.subarray(dataStart);
+  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
 
 export interface NotificationView {
   id: string;
@@ -35,7 +99,10 @@ function requireActor(req: Request): Actor {
 
 @Controller('notifications')
 export class NotificationsController {
-  public constructor(@Inject(DATABASE_SERVICE) private readonly database: DatabaseService) {}
+  public constructor(
+    @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+    @Inject(API_ENV) private readonly env: ApiEnv,
+  ) {}
 
   @Get()
   public async list(
@@ -93,5 +160,54 @@ export class NotificationsController {
       throw new AppError(404, 'NOT_FOUND', 'Notification not found');
     }
     return { ok: true };
+  }
+
+  @Post('devices')
+  @HttpCode(201)
+  public async registerDevice(
+    @Req() req: Request,
+    @Body(new ZodValidationPipe(PushDeviceRegisterSchema)) body: PushDeviceRegisterInput,
+  ): Promise<{ id: string; platform: 'android' | 'ios' | 'web'; active: boolean; createdAt: string }> {
+    const actor = requireActor(req);
+    const key = resolvePushEncryptionKey(this.env.NODE_ENV);
+    const encryptedToken = encryptPushToken(body.token, key);
+
+    const res = await this.database.query<{
+      id: string;
+      platform: 'android' | 'ios' | 'web';
+      active: boolean;
+      created_at: Date | string;
+    }>(
+      `INSERT INTO push_devices (user_id, provider_token_encrypted, platform, active, last_seen_at)
+       VALUES ($1, $2, $3, true, now())
+       RETURNING id, platform, active, created_at`,
+      [actor.userId, encryptedToken, body.platform],
+    );
+    const row = res.rows[0]!;
+    return {
+      id: row.id,
+      platform: row.platform,
+      active: row.active,
+      createdAt: toIsoString(row.created_at),
+    };
+  }
+
+  @Delete('devices/:id')
+  @HttpCode(200)
+  public async deleteDevice(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) deviceId: string,
+  ): Promise<{ ok: true; id: string }> {
+    const actor = requireActor(req);
+    const res = await this.database.query<{ id: string }>(
+      `DELETE FROM push_devices
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [deviceId, actor.userId],
+    );
+    if (!res.rows[0]) {
+      throw new AppError(404, 'NOT_FOUND', 'Push device not found');
+    }
+    return { ok: true, id: res.rows[0].id };
   }
 }

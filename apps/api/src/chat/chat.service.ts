@@ -10,7 +10,8 @@ import type { QueryResult, QueryResultRow } from 'pg';
 import { AppError } from '../common/app-error.js';
 import { DATABASE_SERVICE } from '../config/tokens.js';
 import type { DatabaseService } from '../database/database.service.js';
-import { toIsoString } from '../me/profile-mappers.js';
+import { parseNotificationJson, parseQuietHoursJson, toIsoString } from '../me/profile-mappers.js';
+import { shouldDeliverNotification } from '../notifications/notification-policy.js';
 import { WsGatewayService } from '../realtime/ws-gateway.js';
 
 export interface MessageWithAuthor {
@@ -228,29 +229,79 @@ export class ChatService {
         ],
       );
 
-      // Minimal notifications without private message snippets!
+      // Minimal notifications without private message snippets, honoring user prefs & quiet hours!
+      const nowDate = new Date();
       if (channel.type === 'dm' && channel.conn_low_id && channel.conn_high_id) {
         const recipientId = channel.conn_low_id === actorId ? channel.conn_high_id : channel.conn_low_id;
-        await client.query(
-          `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
-           VALUES ($1, 'dm.message', 'connection', $2, $3::jsonb)`,
-          [recipientId, channel.connection_id, JSON.stringify({ channelId })],
+        const prefRes = await client.query<{
+          notification_json: unknown;
+          quiet_hours_json: unknown;
+          timezone: string;
+        }>(
+          `SELECT notification_json, quiet_hours_json, timezone FROM preferences WHERE user_id = $1 LIMIT 1`,
+          [recipientId],
         );
+        const prefRow = prefRes.rows[0];
+        const deliver = shouldDeliverNotification(
+          prefRow
+            ? {
+                notificationJson: parseNotificationJson(prefRow.notification_json),
+                quietHoursJson: parseQuietHoursJson(prefRow.quiet_hours_json),
+                timezone: prefRow.timezone,
+              }
+            : null,
+          'dm.message',
+          nowDate,
+        );
+        if (deliver) {
+          await client.query(
+            `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
+             VALUES ($1, 'dm.message', 'connection', $2, $3::jsonb)`,
+            [recipientId, channel.connection_id, JSON.stringify({ channelId })],
+          );
+        }
       } else if (channel.space_id) {
-        await client.query(
-          `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
-           SELECT sm.user_id, 'space.message', 'channel', $2, $3::jsonb
+        const recipientsRes = await client.query<{
+          user_id: string;
+          notification_json: unknown;
+          quiet_hours_json: unknown;
+          timezone: string | null;
+        }>(
+          `SELECT sm.user_id, pr.notification_json, pr.quiet_hours_json, pr.timezone
            FROM space_members sm
+           LEFT JOIN preferences pr ON pr.user_id = sm.user_id
            WHERE sm.space_id = $1
              AND sm.status = 'active'
-             AND sm.user_id <> $4
+             AND sm.user_id <> $2
              AND NOT EXISTS (
                SELECT 1 FROM blocks b
-               WHERE (b.blocker_id = sm.user_id AND b.blocked_id = $4)
-                  OR (b.blocker_id = $4 AND b.blocked_id = sm.user_id)
+               WHERE (b.blocker_id = sm.user_id AND b.blocked_id = $2)
+                  OR (b.blocker_id = $2 AND b.blocked_id = sm.user_id)
              )`,
-          [channel.space_id, channelId, JSON.stringify({ channelId, spaceId: channel.space_id }), actorId],
+          [channel.space_id, actorId],
         );
+        const eligibleUserIds: string[] = [];
+        for (const r of recipientsRes.rows) {
+          const deliver = shouldDeliverNotification(
+            {
+              notificationJson: parseNotificationJson(r.notification_json),
+              quietHoursJson: parseQuietHoursJson(r.quiet_hours_json),
+              timezone: r.timezone,
+            },
+            'space.message',
+            nowDate,
+          );
+          if (deliver) {
+            eligibleUserIds.push(r.user_id);
+          }
+        }
+        if (eligibleUserIds.length > 0) {
+          await client.query(
+            `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
+             SELECT unnest($1::uuid[]), 'space.message', 'channel', $2, $3::jsonb`,
+            [eligibleUserIds, channelId, JSON.stringify({ channelId, spaceId: channel.space_id })],
+          );
+        }
       }
 
       const event: WsEvent = {

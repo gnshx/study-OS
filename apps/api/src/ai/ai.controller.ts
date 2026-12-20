@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Put, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Put, Req, Res } from '@nestjs/common';
 import {
   type AiMessageCreate,
   AiMessageCreateSchema,
@@ -6,9 +6,10 @@ import {
   AiThreadCreateSchema,
   UuidSchema,
 } from '@studyos/contracts';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
+import { extractIdempotencyKey, IdempotencyService } from '../common/idempotency.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   type AiMessageAnswerResponse,
@@ -83,7 +84,10 @@ export class NotebooksController {
 
 @Controller('threads')
 export class ThreadsController {
-  public constructor(@Inject(AiService) private readonly aiService: AiService) {}
+  public constructor(
+    @Inject(AiService) private readonly aiService: AiService,
+    @Inject(IdempotencyService) private readonly idempotency: IdempotencyService,
+  ) {}
 
   @Get(':id/messages')
   public async listMessages(
@@ -98,10 +102,21 @@ export class ThreadsController {
   @HttpCode(201)
   public async postMessage(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Param('id', new ZodValidationPipe(UuidSchema)) threadId: string,
     @Body(new ZodValidationPipe(AiMessageCreateSchema)) body: AiMessageCreate,
   ): Promise<AiMessageAnswerResponse> {
     const actor = requireActor(req);
-    return this.aiService.postThreadMessage(actor.userId, threadId, body);
+    const key = extractIdempotencyKey(req);
+    const outcome = await this.idempotency.execute({
+      actorId: actor.userId,
+      operation: `threads.message:${threadId}`,
+      key,
+      requestPayload: { threadId, ...body },
+      successStatus: 201,
+      res,
+      handler: () => this.aiService.postThreadMessage(actor.userId, threadId, body),
+    });
+    return outcome.body;
   }
 }

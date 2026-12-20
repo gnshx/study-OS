@@ -17,6 +17,12 @@ import {
 } from '@studyos/contracts';
 import { z } from 'zod';
 import { apiFetch } from './api-client';
+import {
+  LinkedResourceSummarySchema,
+  ResourceLinkActionResponseSchema,
+  type LinkedResourceSummary,
+  type ResourceLinkActionResponse,
+} from './missions';
 import { getSessionCsrfToken } from './session';
 
 export {
@@ -59,11 +65,13 @@ const RawFocusSessionDetailResponseSchema = z.union([
   z.object({
     session: FocusSessionSchema,
     myParticipant: FocusParticipantSummarySchema.nullable(),
+    resources: z.array(LinkedResourceSummarySchema).optional(),
   }),
   z
     .object({
       participant: FocusParticipantSummarySchema.nullable().optional(),
       myParticipant: FocusParticipantSummarySchema.nullable().optional(),
+      resources: z.array(LinkedResourceSummarySchema).optional(),
     })
     .passthrough(),
 ]);
@@ -71,6 +79,7 @@ const RawFocusSessionDetailResponseSchema = z.union([
 export type FocusSessionDetailResponse = {
   session: FocusSession;
   myParticipant: FocusParticipantSummary | null;
+  resources: LinkedResourceSummary[];
 };
 
 export const FocusSessionDetailResponseSchema =
@@ -79,15 +88,21 @@ export const FocusSessionDetailResponseSchema =
       return {
         session: FocusSessionSchema.parse(raw.session),
         myParticipant: raw.myParticipant ?? null,
+        resources: raw.resources ?? [],
       };
     }
-    const { participant, myParticipant, ...session } = raw as Record<string, unknown> & {
+    const { participant, myParticipant, resources, ...session } = raw as Record<
+      string,
+      unknown
+    > & {
       participant?: FocusParticipantSummary | null;
       myParticipant?: FocusParticipantSummary | null;
+      resources?: LinkedResourceSummary[];
     };
     return {
       session: FocusSessionSchema.parse(session),
       myParticipant: myParticipant !== undefined ? myParticipant : (participant ?? null),
+      resources: resources ?? [],
     };
   });
 
@@ -247,6 +262,45 @@ export async function leaveFocusSession(
     schema: FocusMembershipActionResponseSchema,
     signal,
   });
+}
+
+export async function attachSessionResource(
+  sessionId: string,
+  resourceId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<ResourceLinkActionResponse> {
+  const validSessionId = UuidSchema.parse(sessionId);
+  const validResourceId = UuidSchema.parse(resourceId);
+  return apiFetch(
+    `/api/v1/sessions/${encodeURIComponent(validSessionId)}/resources`,
+    {
+      method: 'POST',
+      body: { resourceId: validResourceId },
+      csrfToken: resolveCsrfToken(csrfToken),
+      schema: ResourceLinkActionResponseSchema,
+      signal,
+    },
+  );
+}
+
+export async function detachSessionResource(
+  sessionId: string,
+  resourceId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<ResourceLinkActionResponse | undefined> {
+  const validSessionId = UuidSchema.parse(sessionId);
+  const validResourceId = UuidSchema.parse(resourceId);
+  return apiFetch(
+    `/api/v1/sessions/${encodeURIComponent(validSessionId)}/resources/${encodeURIComponent(validResourceId)}`,
+    {
+      method: 'DELETE',
+      csrfToken: resolveCsrfToken(csrfToken),
+      schema: z.union([ResourceLinkActionResponseSchema, z.undefined()]),
+      signal,
+    },
+  );
 }
 
 export async function saveFocusReflection(

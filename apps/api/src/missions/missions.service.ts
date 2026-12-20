@@ -56,8 +56,19 @@ export interface MilestoneWithTasks extends Milestone {
   tasks: TaskWithProgress[];
 }
 
+export interface LinkedResourceSummary {
+  id: string;
+  scope: 'personal' | 'space';
+  spaceId: string | null;
+  title: string;
+  kind: 'pdf' | 'link' | 'image';
+  lifecycle: string;
+  currentVersionId: string | null;
+}
+
 export interface MissionDetail extends MissionSummary {
   milestones: MilestoneWithTasks[];
+  resources: LinkedResourceSummary[];
 }
 
 export interface TaskProgressRecord {
@@ -551,12 +562,214 @@ export class MissionsService {
       tasks: tasksByMilestone.get(ms.id) ?? [],
     }));
 
+    const resourcesRes = await this.database.query<{
+      id: string;
+      scope: 'personal' | 'space';
+      space_id: string | null;
+      title: string;
+      kind: 'pdf' | 'link' | 'image';
+      lifecycle: string;
+      current_version_id: string | null;
+    }>(
+      `SELECT r.id, r.scope, r.space_id, r.title, r.kind, r.lifecycle, r.current_version_id
+       FROM mission_resources mr
+       JOIN resources r ON r.id = mr.resource_id
+       WHERE mr.mission_id = $1
+         AND r.deleted_at IS NULL
+         AND r.lifecycle <> 'deleted'
+         AND (
+           (r.scope = 'personal' AND r.uploader_id = $2)
+           OR (
+             r.scope = 'space'
+             AND EXISTS (
+               SELECT 1 FROM space_members sm
+               WHERE sm.space_id = r.space_id AND sm.user_id = $2 AND sm.status = 'active'
+             )
+           )
+         )
+         AND ($3 = 'personal' OR (r.scope = 'space' AND r.space_id = $4))
+       ORDER BY mr.created_at ASC`,
+      [missionId, actorId, missionRow.scope, missionRow.space_id],
+    );
+
     return {
       ...mapMission(missionRow),
       totalRequiredTasks,
       completedRequiredTasks,
       milestones,
+      resources: resourcesRes.rows.map((r) => ({
+        id: r.id,
+        scope: r.scope,
+        spaceId: r.space_id,
+        title: r.title,
+        kind: r.kind,
+        lifecycle: r.lifecycle,
+        currentVersionId: r.current_version_id,
+      })),
     };
+  }
+
+  public async attachMissionResource(
+    actorId: string,
+    missionId: string,
+    resourceId: string,
+  ): Promise<{ missionId: string; resource: LinkedResourceSummary }> {
+    return this.database.withTransaction(async (client) => {
+      const mRes = await client.query<{
+        id: string;
+        scope: 'personal' | 'space';
+        owner_id: string;
+        space_id: string | null;
+        has_space_access: boolean;
+        space_role: string | null;
+      }>(
+        `SELECT m.id, m.scope, m.owner_id, m.space_id,
+                (m.scope = 'personal' OR sm.status = 'active') AS has_space_access,
+                sm.role AS space_role
+         FROM missions m
+         LEFT JOIN space_members sm
+           ON sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
+         WHERE m.id = $1
+         FOR UPDATE OF m`,
+        [missionId, actorId],
+      );
+      const mission = mRes.rows[0];
+      if (!mission || !mission.has_space_access) {
+        throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+      }
+      const canEditSpaceMission =
+        mission.scope === 'space' &&
+        mission.space_role !== null &&
+        SPACE_STAFF_ROLES.has(mission.space_role);
+      if (mission.owner_id !== actorId && !canEditSpaceMission) {
+        if (mission.scope === 'personal') {
+          throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+        }
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Only the mission owner or space staff can attach resources',
+        );
+      }
+
+      const rRes = await client.query<{
+        id: string;
+        uploader_id: string;
+        scope: 'personal' | 'space';
+        space_id: string | null;
+        title: string;
+        kind: 'pdf' | 'link' | 'image';
+        lifecycle: string;
+        current_version_id: string | null;
+        deleted_at: Date | string | null;
+        is_active_space_member: boolean;
+      }>(
+        `SELECT r.id, r.uploader_id, r.scope, r.space_id, r.title, r.kind, r.lifecycle,
+                r.current_version_id, r.deleted_at,
+                (sm.status = 'active') AS is_active_space_member
+         FROM resources r
+         LEFT JOIN space_members sm
+           ON sm.space_id = r.space_id AND sm.user_id = $2 AND sm.status = 'active'
+         WHERE r.id = $1
+         LIMIT 1`,
+        [resourceId, actorId],
+      );
+      const resource = rRes.rows[0];
+      if (!resource || resource.deleted_at !== null || resource.lifecycle === 'deleted') {
+        throw new AppError(404, 'NOT_FOUND', 'Resource not found');
+      }
+      const hasResourceAccess =
+        resource.scope === 'personal'
+          ? resource.uploader_id === actorId
+          : Boolean(resource.is_active_space_member);
+      if (!hasResourceAccess) {
+        throw new AppError(404, 'NOT_FOUND', 'Resource not found');
+      }
+
+      if (mission.scope === 'space') {
+        if (resource.scope !== 'space' || resource.space_id !== mission.space_id) {
+          throw new AppError(
+            422,
+            'INVALID_STATE',
+            'Space missions can only link resources belonging to the same space; copy-share first',
+          );
+        }
+      }
+
+      await client.query(
+        `INSERT INTO mission_resources (mission_id, resource_id, added_by)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (mission_id, resource_id) DO NOTHING`,
+        [missionId, resourceId, actorId],
+      );
+
+      return {
+        missionId,
+        resource: {
+          id: resource.id,
+          scope: resource.scope,
+          spaceId: resource.space_id,
+          title: resource.title,
+          kind: resource.kind,
+          lifecycle: resource.lifecycle,
+          currentVersionId: resource.current_version_id,
+        },
+      };
+    });
+  }
+
+  public async detachMissionResource(
+    actorId: string,
+    missionId: string,
+    resourceId: string,
+  ): Promise<{ ok: true; missionId: string; resourceId: string }> {
+    await this.database.withTransaction(async (client) => {
+      const mRes = await client.query<{
+        id: string;
+        scope: 'personal' | 'space';
+        owner_id: string;
+        has_space_access: boolean;
+        space_role: string | null;
+      }>(
+        `SELECT m.id, m.scope, m.owner_id,
+                (m.scope = 'personal' OR sm.status = 'active') AS has_space_access,
+                sm.role AS space_role
+         FROM missions m
+         LEFT JOIN space_members sm
+           ON sm.space_id = m.space_id AND sm.user_id = $2 AND sm.status = 'active'
+         WHERE m.id = $1
+         FOR UPDATE OF m`,
+        [missionId, actorId],
+      );
+      const mission = mRes.rows[0];
+      if (!mission || !mission.has_space_access) {
+        throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+      }
+      const canEditSpaceMission =
+        mission.scope === 'space' &&
+        mission.space_role !== null &&
+        SPACE_STAFF_ROLES.has(mission.space_role);
+      if (mission.owner_id !== actorId && !canEditSpaceMission) {
+        if (mission.scope === 'personal') {
+          throw new AppError(404, 'NOT_FOUND', 'Mission not found');
+        }
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          'Only the mission owner or space staff can detach resources',
+        );
+      }
+
+      const delRes = await client.query(
+        `DELETE FROM mission_resources WHERE mission_id = $1 AND resource_id = $2`,
+        [missionId, resourceId],
+      );
+      if ((delRes.rowCount ?? 0) === 0) {
+        throw new AppError(404, 'NOT_FOUND', 'Linked resource not found');
+      }
+    });
+
+    return { ok: true, missionId, resourceId };
   }
 
   public async updateMission(

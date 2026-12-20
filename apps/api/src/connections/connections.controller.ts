@@ -9,6 +9,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   type BlockCreate,
@@ -25,9 +26,10 @@ import {
   UuidSchema,
   z,
 } from '@studyos/contracts';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
+import { extractIdempotencyKey, IdempotencyService } from '../common/idempotency.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   type BlockView,
@@ -68,6 +70,7 @@ export class DiscoverController {
 export class ConnectionsController {
   public constructor(
     @Inject(ConnectionsService) private readonly connectionsService: ConnectionsService,
+    @Inject(IdempotencyService) private readonly idempotency: IdempotencyService,
   ) {}
 
   @Get()
@@ -83,10 +86,21 @@ export class ConnectionsController {
   @HttpCode(201)
   public async createConnection(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Body(new ZodValidationPipe(ConnectionCreateSchema)) body: ConnectionCreate,
   ): Promise<Connection> {
     const actor = requireActor(req);
-    return this.connectionsService.createConnection(actor.userId, body);
+    const key = extractIdempotencyKey(req);
+    const outcome = await this.idempotency.execute({
+      actorId: actor.userId,
+      operation: 'connections.create',
+      key,
+      requestPayload: body,
+      successStatus: 201,
+      res,
+      handler: () => this.connectionsService.createConnection(actor.userId, body),
+    });
+    return outcome.body;
   }
 
   @Post(':id/actions')

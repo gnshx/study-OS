@@ -19,11 +19,13 @@ import {
   UnconfiguredOidcAuthVerifier,
 } from './auth/auth-verifier.interface.js';
 import { DevFixtureAuthVerifier } from './auth/dev-fixture-verifier.js';
+import { OidcAuthVerifier } from './auth/oidc-auth-verifier.js';
 import { BuddyController } from './buddy/buddy.controller.js';
 import { BuddyService } from './buddy/buddy.service.js';
 import { ChannelsController, MessagesController } from './chat/chat.controller.js';
 import { ChatService } from './chat/chat.service.js';
 import { HttpExceptionFilter } from './common/http-exception.filter.js';
+import { IdempotencyService } from './common/idempotency.service.js';
 import {
   BlocksController,
   ConnectionsController,
@@ -44,6 +46,7 @@ import { DatabaseService } from './database/database.service.js';
 import { FocusController } from './focus/focus.controller.js';
 import { FocusService } from './focus/focus.service.js';
 import { HealthController } from './health/health.controller.js';
+import { JobsController } from './jobs/jobs.controller.js';
 import { LibraryController, NotesController } from './library/library.controller.js';
 import { LibraryService } from './library/library.service.js';
 import { type StorageAdapter, StorageService } from './library/storage.service.js';
@@ -113,6 +116,13 @@ export function createDefaultAuthVerifier(env: ApiEnv): AuthVerifier {
     return new DevFixtureAuthVerifier({
       nodeEnv: env.NODE_ENV,
       secret,
+    });
+  }
+  if (env.OIDC_ISSUER && env.OIDC_AUDIENCE && env.OIDC_JWKS_URI) {
+    return new OidcAuthVerifier({
+      issuer: env.OIDC_ISSUER,
+      audience: env.OIDC_AUDIENCE,
+      jwksUri: env.OIDC_JWKS_URI,
     });
   }
   return new UnconfiguredOidcAuthVerifier();
@@ -203,6 +213,7 @@ export class AppModule {
         ChannelsController,
         MessagesController,
         NotificationsController,
+        JobsController,
         ReportsController,
         AdminModerationController,
         AppealsController,
@@ -231,6 +242,7 @@ export class AppModule {
         ChatService,
         TelemetryService,
         SafetyService,
+        IdempotencyService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },

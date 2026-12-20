@@ -902,10 +902,16 @@ describeDb('EPIC-02 & EPIC-06a PostgreSQL integration tests', () => {
     expect(expiredRes.status).toBe(200);
     const expiredRaw = (await expiredRes.json()) as {
       participant: unknown;
+      resources: unknown[];
       [key: string]: unknown;
     };
-    const { participant: expiredParticipant, ...expiredSessionFields } = expiredRaw;
+    const {
+      participant: expiredParticipant,
+      resources: expiredResources,
+      ...expiredSessionFields
+    } = expiredRaw;
     expect(expiredParticipant).not.toBeNull();
+    expect(Array.isArray(expiredResources)).toBe(true);
     const expiredBody = FocusSessionSchema.parse(expiredSessionFields);
     expect(expiredBody.state).toBe('completed');
     expect(expiredBody.accumulatedSeconds).toBe(300);

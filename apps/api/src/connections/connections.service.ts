@@ -19,11 +19,14 @@ import {
   fromDbDeclaredLevel,
   fromDbGoalType,
   fromDbStudyStyle,
+  parseNotificationJson,
+  parseQuietHoursJson,
   toDbGoalType,
   toDbStudyStyle,
   toIsoString,
 } from '../me/profile-mappers.js';
 import { toPublicProfileProjection } from '../me/public-profile.js';
+import { shouldDeliverNotification } from '../notifications/notification-policy.js';
 import { WsGatewayService } from '../realtime/ws-gateway.js';
 import { TelemetryService } from '../safety/telemetry.service.js';
 import {
@@ -839,10 +842,31 @@ export class ConnectionsService {
         JSON.stringify({ connectionId, eventType, version }),
       ],
     );
-    await client.query(
-      `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
-       VALUES ($1, $2, 'connection', $3, $4::jsonb)`,
-      [recipientId, eventType, connectionId, JSON.stringify({ connectionId })],
+    const prefRes = await client.query<{
+      notification_json: unknown;
+      quiet_hours_json: unknown;
+      timezone: string;
+    }>(
+      `SELECT notification_json, quiet_hours_json, timezone FROM preferences WHERE user_id = $1 LIMIT 1`,
+      [recipientId],
     );
+    const prefRow = prefRes.rows[0];
+    const deliver = shouldDeliverNotification(
+      prefRow
+        ? {
+            notificationJson: parseNotificationJson(prefRow.notification_json),
+            quietHoursJson: parseQuietHoursJson(prefRow.quiet_hours_json),
+            timezone: prefRow.timezone,
+          }
+        : null,
+      eventType,
+    );
+    if (deliver) {
+      await client.query(
+        `INSERT INTO notifications (user_id, type, object_type, object_id, payload_minimal)
+         VALUES ($1, $2, 'connection', $3, $4::jsonb)`,
+        [recipientId, eventType, connectionId, JSON.stringify({ connectionId })],
+      );
+    }
   }
 }

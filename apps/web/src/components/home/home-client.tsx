@@ -4,6 +4,7 @@ import type { GoalType, GoalVisibility } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  BookOpen,
   Calendar,
   Clock,
   Lock,
@@ -42,6 +43,11 @@ import {
   formatDurationSummary,
   listSessions,
 } from '@/lib/focus';
+import {
+  LIBRARY_QUERY_KEYS,
+  RESOURCE_LIFECYCLE_LABELS,
+  listResources,
+} from '@/lib/library';
 import {
   MISSIONS_QUERY_KEYS,
   computeProgressPercent,
@@ -127,6 +133,18 @@ export function HomeClient() {
     enabled: meQuery.isSuccess,
     retry: false,
   });
+
+  const resourcesQuery = useQuery({
+    queryKey: LIBRARY_QUERY_KEYS.resources,
+    queryFn: ({ signal }) => listResources(signal),
+    enabled: meQuery.isSuccess,
+    retry: false,
+  });
+
+  const recentLibraryItems = (resourcesQuery.data?.data ?? [])
+    .filter((item) => item.deletedAt === null && item.lifecycle !== 'deleted')
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, 4);
 
   const [goalType, setGoalType] = useState<GoalType>('coursework');
   const [goalTitle, setGoalTitle] = useState('');
@@ -674,6 +692,93 @@ export function HomeClient() {
                 )}
             </section>
           </div>
+
+          <section aria-labelledby="recent-library-heading" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="recent-library-heading"
+                className="text-[20px] leading-[28px] font-semibold tracking-tight text-ink"
+              >
+                Recent library items
+              </h2>
+              <Link
+                href="/library"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:underline"
+              >
+                <span>Open Library</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+
+            {resourcesQuery.isLoading ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="h-20 animate-pulse rounded-[var(--radius-card)] bg-panel-alt" />
+                <div className="h-20 animate-pulse rounded-[var(--radius-card)] bg-panel-alt" />
+              </div>
+            ) : resourcesQuery.isError ? (
+              <ErrorPanel
+                title="Could not load library items"
+                message="Unable to fetch your recent study resources right now."
+                onRetry={() => {
+                  void resourcesQuery.refetch();
+                }}
+              />
+            ) : recentLibraryItems.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="h-5 w-5" />}
+                title="No library items yet"
+                description="Upload a PDF or save a study link in your private Library to access it quickly from Home."
+                action={
+                  <Link
+                    href="/library"
+                    className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+                  >
+                    Go to Library
+                  </Link>
+                }
+              />
+            ) : (
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {recentLibraryItems.map((item) => (
+                  <li key={item.id}>
+                    <Card className="h-full">
+                      <div className="flex items-start justify-between gap-3 p-4">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <ScopePill scope={item.scope} />
+                            <span className="text-[11px] text-ink-muted">
+                              {RESOURCE_LIFECYCLE_LABELS[item.lifecycle]}
+                            </span>
+                          </div>
+                          <h3 className="truncate text-[15px] leading-[22px] font-semibold text-ink">
+                            <Link
+                              href={`/resources/${encodeURIComponent(item.id)}`}
+                              className="hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            >
+                              {item.title}
+                            </Link>
+                          </h3>
+                          <p className="text-[12px] text-ink-muted">
+                            {item.kind.toUpperCase()} · Updated{' '}
+                            {formatShortDate(item.updatedAt, timezone)}
+                          </p>
+                        </div>
+                        <Link
+                          href={`/resources/${encodeURIComponent(item.id)}`}
+                          className={buttonVariants({
+                            variant: 'secondary',
+                            size: 'sm',
+                          })}
+                        >
+                          Open
+                        </Link>
+                      </div>
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           <section aria-labelledby="goals-heading" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

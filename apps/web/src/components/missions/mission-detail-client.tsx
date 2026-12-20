@@ -4,14 +4,17 @@ import { UuidSchema, type MissionStatus, type TaskProgressState } from '@studyos
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Circle,
   Clock,
+  FileText,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -33,15 +36,19 @@ import {
 } from '@/components/ui';
 import { ApiError } from '@/lib/api-client';
 import { FOCUS_QUERY_KEYS, createFocusSession } from '@/lib/focus';
+import { LIBRARY_QUERY_KEYS, isSafeHttpUrl, listResources } from '@/lib/library';
 import {
   MISSIONS_QUERY_KEYS,
   NEXT_TASK_STATE,
   TASK_STATE_LABELS,
+  attachMissionResource,
   computeProgressPercent,
   createMilestone,
   createTask,
+  detachMissionResource,
   formatShortDate,
   getMissionDetail,
+  isResourceCompatibleWithScope,
   isoToLocalDateTimeInput,
   localDateTimeToIso,
   updateMission,
@@ -72,6 +79,7 @@ export function MissionDetailClient({ missionId }: MissionDetailClientProps) {
   const newMilestoneTitleId = useId();
   const newMilestoneDueId = useId();
   const newMilestoneRequiredId = useId();
+  const attachResourceSelectId = useId();
 
   const meQuery = useQuery({
     queryKey: SESSION_QUERY_KEYS.me,
@@ -87,6 +95,16 @@ export function MissionDetailClient({ missionId }: MissionDetailClientProps) {
     enabled: meQuery.isSuccess && isValidMissionId,
     retry: false,
   });
+
+  const resourcesQuery = useQuery({
+    queryKey: LIBRARY_QUERY_KEYS.resources,
+    queryFn: ({ signal }) => listResources(signal),
+    enabled: meQuery.isSuccess && isValidMissionId,
+    retry: false,
+  });
+
+  const [selectedResourceId, setSelectedResourceId] = useState('');
+  const [resourceBusy, setResourceBusy] = useState(false);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -814,6 +832,206 @@ export function MissionDetailClient({ missionId }: MissionDetailClientProps) {
               </div>
             </CardContent>
           </Card>
+
+          <section aria-labelledby="mission-resources-heading">
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="h-4 w-4 text-accent" aria-hidden="true" />
+                    <CardTitle
+                      id="mission-resources-heading"
+                      className="text-[18px] leading-[24px]"
+                    >
+                      Linked resources
+                    </CardTitle>
+                  </div>
+                  <ScopePill scope={mission.scope} />
+                </div>
+                <CardDescription>
+                  {mission.scope === 'space'
+                    ? 'Only resources shared in this space can be attached to a space mission.'
+                    : 'Attach personal Library resources for quick reference during this mission.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {(() => {
+                  const linked = detailQuery.data?.resources ?? [];
+                  const linkedIds = new Set(linked.map((r) => r.id));
+                  const compatible = (resourcesQuery.data?.data ?? []).filter(
+                    (res) =>
+                      res.deletedAt === null &&
+                      res.lifecycle !== 'deleted' &&
+                      !linkedIds.has(res.id) &&
+                      isResourceCompatibleWithScope(
+                        res,
+                        mission.scope,
+                        mission.spaceId,
+                      ),
+                  );
+
+                  async function handleAttachResource(event: FormEvent<HTMLFormElement>) {
+                    event.preventDefault();
+                    if (!selectedResourceId || resourceBusy) return;
+                    setActionError(null);
+                    setActionNotice(null);
+                    setResourceBusy(true);
+                    try {
+                      await attachMissionResource(missionId, selectedResourceId);
+                      setSelectedResourceId('');
+                      setActionNotice('Resource linked to mission.');
+                      await queryClient.invalidateQueries({
+                        queryKey: MISSIONS_QUERY_KEYS.detail(missionId),
+                      });
+                    } catch (error) {
+                      setActionError(
+                        error instanceof ApiError
+                          ? error.message
+                          : 'Could not link resource to this mission.',
+                      );
+                    } finally {
+                      setResourceBusy(false);
+                    }
+                  }
+
+                  async function handleDetachResource(resourceId: string) {
+                    setActionError(null);
+                    setActionNotice(null);
+                    setResourceBusy(true);
+                    try {
+                      await detachMissionResource(missionId, resourceId);
+                      await queryClient.invalidateQueries({
+                        queryKey: MISSIONS_QUERY_KEYS.detail(missionId),
+                      });
+                    } catch (error) {
+                      setActionError(
+                        error instanceof ApiError
+                          ? error.message
+                          : 'Could not detach resource from this mission.',
+                      );
+                    } finally {
+                      setResourceBusy(false);
+                    }
+                  }
+
+                  return (
+                    <>
+                      <form
+                        onSubmit={(event) => {
+                          void handleAttachResource(event);
+                        }}
+                        className="flex flex-wrap items-end gap-2"
+                      >
+                        <div className="min-w-[200px] flex-1">
+                          <label
+                            htmlFor={attachResourceSelectId}
+                            className="block text-[12px] font-medium text-ink-muted"
+                          >
+                            Attach matching resource
+                          </label>
+                          <select
+                            id={attachResourceSelectId}
+                            value={selectedResourceId}
+                            onChange={(event) =>
+                              setSelectedResourceId(event.target.value)
+                            }
+                            className="mt-1 h-9 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-2.5 text-[13px] text-ink"
+                          >
+                            <option value="">Select a resource…</option>
+                            {compatible.map((res) => (
+                              <option key={res.id} value={res.id}>
+                                {res.title} ({res.kind})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <Button
+                          type="submit"
+                          variant="secondary"
+                          size="sm"
+                          className="h-9"
+                          loading={resourceBusy}
+                          disabled={!selectedResourceId}
+                        >
+                          <Plus className="h-4 w-4" aria-hidden="true" />
+                          <span>Attach</span>
+                        </Button>
+                      </form>
+
+                      {linked.length === 0 ? (
+                        <p className="rounded-[var(--radius-sm)] border border-dashed border-line bg-canvas p-4 text-[13px] text-ink-muted">
+                          No resources linked to this mission yet.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-line">
+                          {linked.map((res) => (
+                            <li
+                              key={res.id}
+                              className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <FileText
+                                  className="h-4 w-4 shrink-0 text-accent"
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <p className="truncate text-[14px] font-medium text-ink">
+                                    {res.title}
+                                  </p>
+                                  <p className="text-[12px] text-ink-muted">
+                                    {res.kind} · {res.lifecycle}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {res.kind === 'link' && isSafeHttpUrl(res.sourceUrl) ? (
+                                  <a
+                                    href={res.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={buttonVariants({
+                                      variant: 'secondary',
+                                      size: 'sm',
+                                    })}
+                                  >
+                                    Open link
+                                  </a>
+                                ) : (
+                                  <Link
+                                    href={`/resources/${encodeURIComponent(res.id)}`}
+                                    className={buttonVariants({
+                                      variant: 'secondary',
+                                      size: 'sm',
+                                    })}
+                                  >
+                                    Open reader
+                                  </Link>
+                                )}
+                                <Button
+                                  type="button"
+                                  variant="tertiary"
+                                  size="sm"
+                                  disabled={resourceBusy}
+                                  aria-label={`Detach ${res.title}`}
+                                  onClick={() => {
+                                    void handleDetachResource(res.id);
+                                  }}
+                                  className="text-err hover:text-err"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Detach</span>
+                                </Button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
+                  );
+                })()}
+              </CardContent>
+            </Card>
+          </section>
 
           <section aria-labelledby="milestones-heading" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">

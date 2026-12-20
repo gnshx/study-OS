@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger, type JobRunnerEnv, type Logger, parseJobRunnerEnv } from '@studyos/config';
 import { type ConnectionOptions, type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
 import { Pool } from 'pg';
 import { AiWorkerClient } from './ai-worker-client.js';
+import { createJobHandlers, type JobHandlerDeps } from './handlers.js';
 import { computeBackoffMs, reapExpiredFinalAttemptJobs } from './lease.js';
 import {
   claimUnpublishedOutboxBatch,
@@ -28,6 +31,10 @@ export type OutboxJobHandler = (job: Job<OutboxDispatchPayload>) => Promise<void
 
 export interface JobRunnerOptions {
   handlers?: Partial<Record<string, OutboxJobHandler>>;
+  workerId?: string;
+  loadObjectBytes?: JobHandlerDeps['loadObjectBytes'];
+  onPurgeStorageKey?: JobHandlerDeps['onPurgeStorageKey'];
+  writeExportBundle?: JobHandlerDeps['writeExportBundle'];
 }
 
 export interface JobRunnerHandle {
@@ -167,7 +174,8 @@ export function createJobRunner(
   logger: Logger = createLogger('job-runner', { level: env.LOG_LEVEL }),
   options: JobRunnerOptions = {},
 ): JobRunnerHandle {
-  const handlers = options.handlers ?? {};
+  const workerId =
+    options.workerId ?? `job-runner-${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
   const pool = new Pool({
     connectionString: env.DATABASE_URL,
     max: Math.max(4, env.WORKER_CONCURRENCY + 2),
@@ -192,6 +200,21 @@ export function createJobRunner(
           nodeEnv: env.NODE_ENV,
         })
       : null;
+
+  const builtInHandlers = createJobHandlers({
+    pool,
+    aiWorkerClient,
+    workerId,
+    leaseSeconds: env.JOB_LEASE_SECONDS,
+    logger,
+    loadObjectBytes: options.loadObjectBytes,
+    onPurgeStorageKey: options.onPurgeStorageKey,
+    writeExportBundle: options.writeExportBundle,
+  });
+  const handlers: Partial<Record<string, OutboxJobHandler>> = {
+    ...builtInHandlers,
+    ...(options.handlers ?? {}),
+  };
 
   const worker = new Worker<OutboxDispatchPayload>(
     STUDYOS_JOBS_QUEUE_NAME,

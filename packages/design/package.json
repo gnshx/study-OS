@@ -18,7 +18,7 @@
   "scripts": {
     "build": "tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.mkdirSync('dist', { recursive: true }); fs.copyFileSync('src/tokens.css', 'dist/tokens.css')\"",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
-    "lint": "node --input-type=module -e \"console.log('@studyos/design lint ok')\"",
+    "lint": "tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run",
     "clean": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist', { recursive: true, force: true })\""
   },

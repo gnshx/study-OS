@@ -75,6 +75,54 @@ export const CLAIM_JOB_LEASE_SQL = `
     j.finished_at
 `;
 
+export const CLAIM_JOB_LEASE_BY_ID_SQL = `
+  WITH candidate AS (
+    SELECT id
+    FROM jobs
+    WHERE id = $1
+      AND (
+        state = 'queued'
+        OR (state = 'running' AND lease_until IS NOT NULL AND lease_until < now())
+      )
+      AND attempt < max_attempts
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE jobs AS j
+  SET state = 'running',
+      worker_id = $2,
+      attempt = j.attempt + 1,
+      lease_until = now() + ($3::integer * interval '1 second'),
+      updated_at = now()
+  FROM candidate
+  WHERE j.id = candidate.id
+  RETURNING
+    j.id,
+    j.type,
+    j.requested_by,
+    j.input_refs,
+    j.state,
+    j.attempt,
+    j.max_attempts,
+    j.lease_until,
+    j.worker_id,
+    j.error_code,
+    j.reserved_cost_units,
+    j.dedupe_key,
+    j.created_at,
+    j.updated_at,
+    j.finished_at
+`;
+
+export const RELEASE_USAGE_LEDGER_SQL = `
+  UPDATE usage_ledger
+  SET status = 'released',
+      actual_units = 0,
+      updated_at = now()
+  WHERE job_id = $1
+    AND status = 'reserved'
+`;
+
 export const EXTEND_JOB_LEASE_SQL = `
   UPDATE jobs
   SET lease_until = now() + ($4::integer * interval '1 second'),
@@ -199,6 +247,32 @@ export async function claimJobLease(
   assertPositiveLeaseSeconds(leaseSeconds);
   const result = await client.query<JobLeaseRow>(CLAIM_JOB_LEASE_SQL, [workerId, leaseSeconds]);
   return result.rows[0] ?? null;
+}
+
+export async function claimJobLeaseById(
+  client: Queryable,
+  jobId: string,
+  workerId: string,
+  leaseSeconds: number,
+): Promise<JobLeaseRow | null> {
+  if (workerId.trim().length === 0) {
+    throw new RangeError('workerId must be a non-empty string');
+  }
+  assertPositiveLeaseSeconds(leaseSeconds);
+  const result = await client.query<JobLeaseRow>(CLAIM_JOB_LEASE_BY_ID_SQL, [
+    jobId,
+    workerId,
+    leaseSeconds,
+  ]);
+  return result.rows[0] ?? null;
+}
+
+export async function releaseReservedUsageLedger(
+  client: Queryable,
+  jobId: string,
+): Promise<boolean> {
+  const result = await client.query(RELEASE_USAGE_LEDGER_SQL, [jobId]);
+  return (result.rowCount ?? 0) === 1;
 }
 
 export async function extendJobLease(

@@ -78,10 +78,49 @@ import {
 import { z } from './zod.js';
 
 const IdParamSchema = z.object({ id: UuidSchema });
+const UserIdParamSchema = z.object({ userId: UuidSchema });
+const KeyParamSchema = z.object({ key: z.string().trim().min(1).max(120) });
 const SpaceJoinRequestParamSchema = z.object({ id: UuidSchema, requestId: UuidSchema });
+const SpaceMemberParamSchema = z.object({ id: UuidSchema, userId: UuidSchema });
+const ResourceLinkParamSchema = z.object({ id: UuidSchema, resourceId: UuidSchema });
 const IdempotencyHeaderSchema = z.object({
   'idempotency-key': IdempotencyKeySchema.optional(),
 });
+
+const ResourceLinkAttachBodyOpenApiSchema = z.object({ resourceId: UuidSchema }).strict();
+const PushDeviceRegisterBodyOpenApiSchema = z
+  .object({
+    token: z.string().trim().min(1).max(4096),
+    platform: z.enum(['android', 'ios', 'web']),
+  })
+  .strict();
+const NotificationViewOpenApiSchema = z
+  .object({
+    id: UuidSchema,
+    userId: UuidSchema,
+    type: z.string().min(1).max(80),
+    objectType: z.string().min(1).max(80),
+    objectId: UuidSchema,
+    readAt: IsoDateTimeSchema.nullable(),
+    payloadMinimal: z.record(z.string(), z.unknown()),
+    createdAt: IsoDateTimeSchema,
+  })
+  .strict();
+const JobViewOpenApiSchema = z
+  .object({
+    id: UuidSchema,
+    type: z.enum(['ingest', 'ai_answer', 'export', 'delete']),
+    state: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled']),
+    attempt: z.number().int().min(0),
+    maxAttempts: z.number().int().min(1),
+    errorCode: z.string().nullable(),
+    createdAt: IsoDateTimeSchema,
+    updatedAt: IsoDateTimeSchema,
+    finishedAt: IsoDateTimeSchema.nullable(),
+  })
+  .strict();
+const GenericRecordOpenApiSchema = z.record(z.string(), z.unknown());
+const OkTrueOpenApiSchema = z.object({ ok: z.literal(true) }).strict();
 
 const PlannerQueryObjectSchema = z.object({
   from: IsoDateTimeSchema,
@@ -625,6 +664,7 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
     summary: 'Join an open space, redeem an invite token, or submit a join request',
     request: {
       params: IdParamSchema,
+      headers: IdempotencyHeaderSchema,
       body: { content: { 'application/json': { schema: SpaceJoinBodyOpenApiSchema } } },
     },
     responses: {
@@ -1208,6 +1248,886 @@ export function buildOpenApiRegistry(): OpenAPIRegistry {
         content: {
           'application/json': { schema: z.object({ accepted: z.boolean() }).strict() },
         },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Auth mode & personal goals
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/auth/mode',
+    tags: ['Auth'],
+    summary: 'Return active authentication mode',
+    responses: {
+      200: {
+        description: 'Authentication mode',
+        content: {
+          'application/json': {
+            schema: z.object({ authMode: z.enum(['dev_fixture', 'oidc']) }).strict(),
+          },
+        },
+      },
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/me/goals',
+    tags: ['Profile'],
+    summary: 'Create a personal study goal',
+    request: {
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Goal created',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/me/goals/{id}',
+    tags: ['Profile'],
+    summary: 'Delete a personal study goal',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Goal deleted',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Blocks
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/blocks',
+    tags: ['Safety'],
+    summary: 'List users blocked by the authenticated user',
+    responses: {
+      200: {
+        description: 'Blocked users list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/blocks/{userId}',
+    tags: ['Safety'],
+    summary: 'Remove a user block',
+    request: { params: UserIdParamSchema },
+    responses: {
+      200: {
+        description: 'Block removed',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Spaces detail, moderation & channels
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/spaces/{id}',
+    tags: ['Spaces'],
+    summary: 'Get authorized space detail or public summary',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Space detail or summary',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/spaces/{id}/join-requests',
+    tags: ['Spaces'],
+    summary: 'List join requests for a space (staff only)',
+    request: {
+      params: IdParamSchema,
+      query: z.object({
+        status: z.enum(['pending', 'approved', 'declined', 'cancelled']).optional(),
+      }),
+    },
+    responses: {
+      200: {
+        description: 'Join requests list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/spaces/{id}/members/{userId}',
+    tags: ['Spaces'],
+    summary: 'Update member role or status in a space',
+    request: {
+      params: SpaceMemberParamSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: z
+              .object({
+                role: MemberRoleSchema.optional(),
+                status: z.enum(['active', 'removed', 'banned']).optional(),
+              })
+              .strict(),
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Updated member record',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/spaces/{id}/channels',
+    tags: ['Chat'],
+    summary: 'List channels in a space',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Space channels',
+        content: { 'application/json': { schema: z.object({ data: z.array(ChannelSchema) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/spaces/{id}/channels',
+    tags: ['Chat'],
+    summary: 'Create a channel in a space',
+    request: {
+      params: IdParamSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: z
+              .object({
+                type: z.enum(['discussion', 'resources']),
+                title: z.string().trim().min(1).max(120),
+              })
+              .strict(),
+          },
+        },
+      },
+    },
+    responses: {
+      201: {
+        description: 'Channel created',
+        content: { 'application/json': { schema: ChannelSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Chat messages edit/delete
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/messages/{id}',
+    tags: ['Chat'],
+    summary: 'Edit own message in an active channel',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: MessageUpdateSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated message',
+        content: { 'application/json': { schema: MessageSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/messages/{id}',
+    tags: ['Chat'],
+    summary: 'Tombstone-delete a message (author or space moderator)',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Deleted message tombstone',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Notifications & Push Devices
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/notifications',
+    tags: ['Notifications'],
+    summary: 'List in-app notifications for the authenticated user',
+    request: {
+      query: z.object({ unreadOnly: z.coerce.boolean().optional() }),
+    },
+    responses: {
+      200: {
+        description: 'Notifications list',
+        content: {
+          'application/json': {
+            schema: z.object({ data: z.array(NotificationViewOpenApiSchema) }),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'put',
+    path: '/api/v1/notifications/{id}/read',
+    tags: ['Notifications'],
+    summary: 'Mark a notification as read',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Notification marked read',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/notifications/devices',
+    tags: ['Notifications'],
+    summary: 'Register an encrypted push notification device token',
+    request: {
+      body: { content: { 'application/json': { schema: PushDeviceRegisterBodyOpenApiSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Push device registered',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/notifications/devices/{id}',
+    tags: ['Notifications'],
+    summary: 'Remove a registered push notification device',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Push device removed',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Missions detail, membership & linked resources
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/missions/{id}',
+    tags: ['Missions'],
+    summary: 'Get mission detail with milestones, tasks, progress, and linked resources',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Mission detail',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/missions/{id}',
+    tags: ['Missions'],
+    summary: 'Update mission metadata or status with optimistic concurrency',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated mission',
+        content: { 'application/json': { schema: MissionSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/missions/{id}/join',
+    tags: ['Missions'],
+    summary: 'Join an authorized space mission',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Joined mission',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/missions/{id}/leave',
+    tags: ['Missions'],
+    summary: 'Leave a space mission',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Left mission',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/missions/{id}/resources',
+    tags: ['Missions'],
+    summary: 'Attach a scope-compatible resource to a mission',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ResourceLinkAttachBodyOpenApiSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Resource attached to mission',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/missions/{id}/resources/{resourceId}',
+    tags: ['Missions'],
+    summary: 'Detach a resource from a mission',
+    request: { params: ResourceLinkParamSchema },
+    responses: {
+      200: {
+        description: 'Resource detached from mission',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Focus sessions list, detail & linked resources
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/sessions',
+    tags: ['Focus'],
+    summary: 'List authorized focus sessions',
+    request: {
+      query: z.object({
+        state: z.enum(['scheduled', 'running', 'paused', 'completed', 'cancelled']).optional(),
+      }),
+    },
+    responses: {
+      200: {
+        description: 'Focus sessions list with serverTime',
+        content: {
+          'application/json': {
+            schema: z
+              .object({
+                data: z.array(FocusSessionSchema),
+                serverTime: IsoDateTimeSchema,
+              })
+              .strict(),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/sessions/{id}',
+    tags: ['Focus'],
+    summary: 'Get focus session detail with participant record and linked resources',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Focus session detail',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/sessions/{id}/resources',
+    tags: ['Focus'],
+    summary: 'Attach a scope-compatible resource to a focus session',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: ResourceLinkAttachBodyOpenApiSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Resource attached to focus session',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/sessions/{id}/resources/{resourceId}',
+    tags: ['Focus'],
+    summary: 'Detach a resource from a focus session',
+    request: { params: ResourceLinkParamSchema },
+    responses: {
+      200: {
+        description: 'Resource detached from focus session',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Library & Notes
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/resources',
+    tags: ['Library'],
+    summary: 'List authorized resources',
+    responses: {
+      200: {
+        description: 'Resources list',
+        content: { 'application/json': { schema: z.object({ data: z.array(ResourceSchema) }) } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/resources/{id}',
+    tags: ['Library'],
+    summary: 'Get authorized resource detail and current version metadata',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Resource detail',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/{id}/complete-upload',
+    tags: ['Library'],
+    summary: 'Verify uploaded PDF and run ingest pipeline',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Upload completed and processed',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/resources/{id}/read-url',
+    tags: ['Library'],
+    summary: 'Mint short-lived signed read URL for an authorized PDF resource',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Short-lived signed read URL',
+        content: {
+          'application/json': {
+            schema: z
+              .object({
+                readUrl: z.string().url(),
+                expiresInSeconds: z.number().int().positive(),
+              })
+              .strict(),
+          },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/resources/{id}',
+    tags: ['Library'],
+    summary: 'Soft-delete an authorized resource and purge storage object best-effort',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Resource deleted',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/resources/{id}/notes',
+    tags: ['Library'],
+    summary: 'List private notes authored by the caller for a resource',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Private notes list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/notes/{id}',
+    tags: ['Library'],
+    summary: 'Update a private note',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated private note',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/notes/{id}',
+    tags: ['Library'],
+    summary: 'Delete a private note',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Private note deleted',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Notebooks & Threads
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/notebooks',
+    tags: ['AI'],
+    summary: 'List authorized notebooks',
+    responses: {
+      200: {
+        description: 'Notebooks list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/notebooks/{id}',
+    tags: ['AI'],
+    summary: 'Get notebook detail with attached resources and threads',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Notebook detail',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'put',
+    path: '/api/v1/notebooks/{id}/resources',
+    tags: ['AI'],
+    summary: 'Replace attached resources on a notebook',
+    request: {
+      params: IdParamSchema,
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Notebook resources updated',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/threads/{id}/messages',
+    tags: ['AI'],
+    summary: 'List messages and post-hoc ACL-checked citations in an AI thread',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Thread messages',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Buddy
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/buddy/memory',
+    tags: ['Buddy'],
+    summary: 'List consented StudyBuddy memory items for the authenticated user',
+    responses: {
+      200: {
+        description: 'Buddy memory items',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(BuddyMemoryItemSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/api/v1/buddy/memory/{key}',
+    tags: ['Buddy'],
+    summary: 'Upsert a consented StudyBuddy memory item',
+    request: {
+      params: KeyParamSchema,
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      200: {
+        description: 'Updated Buddy memory item',
+        content: { 'application/json': { schema: BuddyMemoryItemSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'delete',
+    path: '/api/v1/buddy/memory/{key}',
+    tags: ['Buddy'],
+    summary: 'Delete a StudyBuddy memory item',
+    request: { params: KeyParamSchema },
+    responses: {
+      200: {
+        description: 'Buddy memory item deleted',
+        content: { 'application/json': { schema: OkTrueOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/buddy/suggestions',
+    tags: ['Buddy'],
+    summary: 'Generate a StudyBuddy suggestion and optional proposal',
+    request: {
+      body: { content: { 'application/json': { schema: GenericRecordOpenApiSchema } } },
+    },
+    responses: {
+      201: {
+        description: 'Buddy suggestion generated',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/buddy/proposals',
+    tags: ['Buddy'],
+    summary: 'List StudyBuddy proposals for the authenticated user',
+    responses: {
+      200: {
+        description: 'Buddy proposals',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(BuddyProposalSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/buddy/proposals/{id}/confirm',
+    tags: ['Buddy'],
+    summary: 'Explicitly confirm and apply a pending StudyBuddy proposal',
+    request: {
+      params: IdParamSchema,
+      headers: IdempotencyHeaderSchema,
+    },
+    responses: {
+      200: {
+        description: 'Proposal applied',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/buddy/proposals/{id}/reject',
+    tags: ['Buddy'],
+    summary: 'Reject a pending StudyBuddy proposal',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Proposal rejected',
+        content: { 'application/json': { schema: GenericRecordOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Jobs
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/jobs/{id}',
+    tags: ['Jobs'],
+    summary: 'Get status for an async job requested by the authenticated user',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Job status',
+        content: { 'application/json': { schema: JobViewOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/jobs/{id}/cancel',
+    tags: ['Jobs'],
+    summary: 'Cancel a queued or running job and release reserved usage ledger units',
+    request: { params: IdParamSchema },
+    responses: {
+      200: {
+        description: 'Job cancelled',
+        content: { 'application/json': { schema: JobViewOpenApiSchema } },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  // Admin Moderation list & appeal review
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/admin/reports',
+    tags: ['Moderation'],
+    summary: 'List safety reports (staff only)',
+    request: {
+      query: z.object({
+        status: z.enum(['open', 'in_review', 'resolved', 'dismissed']).optional(),
+      }),
+    },
+    responses: {
+      200: {
+        description: 'Reports list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(GenericRecordOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/admin/appeals',
+    tags: ['Moderation'],
+    summary: 'List moderation appeals (staff only)',
+    responses: {
+      200: {
+        description: 'Appeals list',
+        content: {
+          'application/json': { schema: z.object({ data: z.array(AppealViewOpenApiSchema) }) },
+        },
+      },
+      ...ErrorResponses,
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
+    path: '/api/v1/admin/appeals/{id}/review',
+    tags: ['Moderation'],
+    summary: 'Review and resolve a pending appeal (staff only, no self-review)',
+    request: {
+      params: IdParamSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: z.object({ resolution: z.string().trim().min(5).max(1000) }).strict(),
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Appeal reviewed',
+        content: { 'application/json': { schema: AppealViewOpenApiSchema } },
       },
       ...ErrorResponses,
     },

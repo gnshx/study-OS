@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
-    "lint": "node -e \"console.log('web lint ok')\"",
+    "lint": "tsc --noEmit",
     "test": "vitest run",
     "clean": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('.next', { recursive: true, force: true }); fs.rmSync('tsconfig.tsbuildinfo', { force: true })\""
   },

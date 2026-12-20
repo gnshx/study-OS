@@ -153,6 +153,8 @@ export function PlannerClient() {
   const [timezone, setTimezone] = useState('UTC');
   const [weekOffset, setWeekOffset] = useState(0);
   const [weekAnchor, setWeekAnchor] = useState<Date | null>(null);
+  const [viewMode, setViewMode] = useState<'week' | 'day'>('week');
+  const [selectedDayKey, setSelectedDayKey] = useState<string>('');
 
   const [sessionTitle, setSessionTitle] = useState('');
   const [sessionGoal, setSessionGoal] = useState('');
@@ -233,6 +235,27 @@ export function PlannerClient() {
       plannerQuery.error.status === 401);
 
   const todayKey = mounted ? toLocalDayKey(new Date(), timezone) : '';
+  const activeDayKey =
+    selectedDayKey && weekDays.some((day) => day.dayKey === selectedDayKey)
+      ? selectedDayKey
+      : weekDays.some((day) => day.dayKey === todayKey)
+        ? todayKey
+        : (weekDays[0]?.dayKey ?? '');
+  const visibleDays =
+    viewMode === 'day'
+      ? weekDays.filter((day) => day.dayKey === activeDayKey)
+      : weekDays;
+  const nowMs = Date.now();
+  const overdueTasks = useMemo(
+    () =>
+      (plannerQuery.data?.tasks ?? []).filter(
+        (task) =>
+          task.dueAt !== null &&
+          task.myState !== 'done' &&
+          Date.parse(task.dueAt) < nowMs,
+      ),
+    [plannerQuery.data?.tasks, nowMs],
+  );
 
   const { tasksByDay, sessionsByDay, overflowTasks, overflowSessions, totalItems } =
     useMemo(() => {
@@ -435,6 +458,38 @@ export function PlannerClient() {
               <span>{weekRangeLabel}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Planner view mode"
+                className="inline-flex rounded-[var(--radius-sm)] border border-line bg-canvas p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'day'}
+                  onClick={() => setViewMode('day')}
+                  className={cn(
+                    'rounded-[var(--radius-sm)] px-2.5 py-1 text-[12px] font-medium transition-colors',
+                    viewMode === 'day'
+                      ? 'bg-accent text-on-accent'
+                      : 'text-ink-muted hover:text-ink',
+                  )}
+                >
+                  Day
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'week'}
+                  onClick={() => setViewMode('week')}
+                  className={cn(
+                    'rounded-[var(--radius-sm)] px-2.5 py-1 text-[12px] font-medium transition-colors',
+                    viewMode === 'week'
+                      ? 'bg-accent text-on-accent'
+                      : 'text-ink-muted hover:text-ink',
+                  )}
+                >
+                  Week
+                </button>
+              </div>
               <Button
                 variant="secondary"
                 size="sm"
@@ -490,8 +545,66 @@ export function PlannerClient() {
                 />
               )}
 
+              {viewMode === 'day' && weekDays.length > 0 && (
+                <div
+                  role="tablist"
+                  aria-label="Choose day in current week"
+                  className="flex flex-wrap gap-1.5"
+                >
+                  {weekDays.map((day) => {
+                    const selected = day.dayKey === activeDayKey;
+                    return (
+                      <button
+                        key={`pick-${day.dayKey}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setSelectedDayKey(day.dayKey)}
+                        className={cn(
+                          'rounded-full border px-3 py-1 text-[12px] font-medium transition-colors',
+                          selected
+                            ? 'border-accent bg-accent text-on-accent'
+                            : 'border-line bg-panel text-ink-muted hover:text-ink',
+                        )}
+                      >
+                        {day.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {overdueTasks.length > 0 && (
+                <Card subtle className="border-warn/50">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-[15px] leading-[22px]">
+                      Past due dates ({overdueTasks.length})
+                    </CardTitle>
+                    <CardDescription>
+                      Tasks whose due date has passed and are still open — reschedule or continue whenever ready.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {overdueTasks.map((task) => (
+                      <div
+                        key={`past-due-${task.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 text-[13px]"
+                      >
+                        <Link
+                          href={`/missions/${task.missionId}`}
+                          className="font-medium text-ink underline underline-offset-2 hover:text-accent"
+                        >
+                          {task.title} ({task.missionTitle})
+                        </Link>
+                        <TaskStateBadge state={task.myState ?? 'todo'} />
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
+
               <ol className="space-y-3">
-                {weekDays.map((day) => {
+                {visibleDays.map((day) => {
                   const dayTasks = tasksByDay.get(day.dayKey) ?? [];
                   const daySessions = sessionsByDay.get(day.dayKey) ?? [];
                   const isToday = day.dayKey === todayKey;
@@ -601,6 +714,13 @@ export function PlannerClient() {
                                       <span className="rounded-full border border-line bg-panel-alt px-2 py-0.5 text-[11px] leading-[16px] text-ink-muted">
                                         {task.required ? 'Required' : 'Optional'}
                                       </span>
+                                      {task.dueAt !== null &&
+                                        task.myState !== 'done' &&
+                                        Date.parse(task.dueAt) < nowMs && (
+                                          <span className="rounded-full border border-warn/50 bg-panel-alt px-2 py-0.5 text-[11px] leading-[16px] font-medium text-ink">
+                                            Past due date
+                                          </span>
+                                        )}
                                     </div>
                                     <Link
                                       href={`/missions/${task.missionId}`}

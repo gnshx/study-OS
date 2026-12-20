@@ -10,6 +10,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   type PrivateNoteCreate,
@@ -26,9 +27,10 @@ import {
   UuidSchema,
   z,
 } from '@studyos/contracts';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
+import { extractIdempotencyKey, IdempotencyService } from '../common/idempotency.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   type CompleteUploadResponse,
@@ -56,16 +58,30 @@ function requireActor(req: Request): Actor {
 
 @Controller('resources')
 export class LibraryController {
-  public constructor(@Inject(LibraryService) private readonly libraryService: LibraryService) {}
+  public constructor(
+    @Inject(LibraryService) private readonly libraryService: LibraryService,
+    @Inject(IdempotencyService) private readonly idempotency: IdempotencyService,
+  ) {}
 
   @Post('uploads')
   @HttpCode(201)
   public async initUpload(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Body(new ZodValidationPipe(ResourceUploadRequestSchema)) body: ResourceUploadRequest,
   ): Promise<UploadInitResponse> {
     const actor = requireActor(req);
-    return this.libraryService.initUpload(actor.userId, body);
+    const key = extractIdempotencyKey(req);
+    const outcome = await this.idempotency.execute({
+      actorId: actor.userId,
+      operation: 'resources.uploads',
+      key,
+      requestPayload: body,
+      successStatus: 201,
+      res,
+      handler: () => this.libraryService.initUpload(actor.userId, body),
+    });
+    return outcome.body;
   }
 
   @Post('links')

@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Req, Res } from '@nestjs/common';
 import { UuidSchema } from '@studyos/contracts';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
+import { extractIdempotencyKey, IdempotencyService } from '../common/idempotency.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   BuddyMemoryKeySchema,
@@ -27,7 +28,10 @@ function requireActor(req: Request): Actor {
 
 @Controller('buddy')
 export class BuddyController {
-  public constructor(@Inject(BuddyService) private readonly buddyService: BuddyService) {}
+  public constructor(
+    @Inject(BuddyService) private readonly buddyService: BuddyService,
+    @Inject(IdempotencyService) private readonly idempotency: IdempotencyService,
+  ) {}
 
   @Get('memory')
   public async getMemory(@Req() req: Request): Promise<BuddyMemoryListResponse> {
@@ -74,10 +78,21 @@ export class BuddyController {
   @HttpCode(200)
   public async confirmProposal(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Param('id', new ZodValidationPipe(UuidSchema)) proposalId: string,
   ): Promise<BuddyProposalConfirmResponse> {
     const actor = requireActor(req);
-    return this.buddyService.confirmProposal(actor.userId, proposalId);
+    const key = extractIdempotencyKey(req);
+    const outcome = await this.idempotency.execute({
+      actorId: actor.userId,
+      operation: `buddy.confirm:${proposalId}`,
+      key,
+      requestPayload: { proposalId },
+      successStatus: 200,
+      res,
+      handler: () => this.buddyService.confirmProposal(actor.userId, proposalId),
+    });
+    return outcome.body;
   }
 
   @Post('proposals/:id/reject')

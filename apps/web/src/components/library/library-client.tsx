@@ -997,7 +997,7 @@ export function LibraryClient() {
   );
 }
 
-function ShareCopyModal({
+export function ShareCopyModal({
   resource,
   onClose,
   onShared,

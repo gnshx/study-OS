@@ -2,7 +2,18 @@
 
 import type { MemberRole } from '@studyos/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Copy, EyeOff, Flag, Hash, KeyRound, LogOut, Plus, ShieldAlert } from 'lucide-react';
+import {
+  ArrowLeft,
+  Copy,
+  EyeOff,
+  Flag,
+  Hash,
+  KeyRound,
+  LogOut,
+  Plus,
+  ShieldAlert,
+  Target,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useId, useState } from 'react';
 import { ReportDialog, type ReportTarget } from '@/components/safety/report-dialog';
@@ -19,6 +30,14 @@ import {
   ErrorPanel,
 } from '@/components/ui';
 import { ApiError } from '@/lib/api-client';
+import {
+  MISSIONS_QUERY_KEYS,
+  MISSION_STATUS_LABELS,
+  createMission,
+  joinMission,
+  leaveMission,
+  listMissions,
+} from '@/lib/missions';
 import { SESSION_QUERY_KEYS, getMe } from '@/lib/session';
 import {
   CHANNEL_TYPE_LABELS,
@@ -44,12 +63,18 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
   const channelTitleId = useId();
   const channelTypeId = useId();
   const transferTargetId = useId();
+  const missionTitleId = useId();
+  const missionOutcomeId = useId();
 
   const [newChannelTitle, setNewChannelTitle] = useState('');
   const [newChannelType, setNewChannelType] = useState<'discussion' | 'resources'>('discussion');
   const [generatedToken, setGeneratedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [transferUserId, setTransferUserId] = useState('');
+  const [newMissionTitle, setNewMissionTitle] = useState('');
+  const [newMissionOutcome, setNewMissionOutcome] = useState('');
+  const [missionBusyId, setMissionBusyId] = useState<string | null>(null);
+  const [creatingMission, setCreatingMission] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
@@ -74,6 +99,16 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
     enabled: Boolean(meQuery.data && staff),
     retry: false,
   });
+
+  const missionsQuery = useQuery({
+    queryKey: MISSIONS_QUERY_KEYS.list,
+    queryFn: ({ signal }) => listMissions(signal),
+    enabled: Boolean(meQuery.data && detailQuery.data?.isMember),
+    retry: false,
+  });
+  const spaceMissions = (missionsQuery.data?.data ?? []).filter(
+    (mission) => mission.scope === 'space' && mission.spaceId === spaceId,
+  );
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: SOCIAL_QUERY_KEYS.spaceDetail(spaceId) });
@@ -196,6 +231,58 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
       refresh();
     } catch (error) {
       setActionErr(error instanceof ApiError ? error.message : 'Unable to join space.');
+    }
+  }
+
+  async function handleCreateSpaceMission(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newMissionTitle.trim();
+    if (!trimmed) return;
+    setActionErr(null);
+    setActionMsg(null);
+    setCreatingMission(true);
+    try {
+      await createMission({
+        scope: 'space',
+        spaceId,
+        title: trimmed,
+        description: '',
+        outcome: newMissionOutcome.trim(),
+      });
+      setNewMissionTitle('');
+      setNewMissionOutcome('');
+      setActionMsg('Space mission created.');
+      await queryClient.invalidateQueries({ queryKey: MISSIONS_QUERY_KEYS.list });
+    } catch (error) {
+      setActionErr(
+        error instanceof ApiError ? error.message : 'Unable to create space mission.',
+      );
+    } finally {
+      setCreatingMission(false);
+    }
+  }
+
+  async function handleMissionMembership(missionId: string, action: 'join' | 'leave') {
+    setActionErr(null);
+    setActionMsg(null);
+    setMissionBusyId(missionId);
+    try {
+      if (action === 'join') {
+        await joinMission(missionId);
+        setActionMsg('Joined space mission.');
+      } else {
+        await leaveMission(missionId);
+        setActionMsg('Left space mission.');
+      }
+      await queryClient.invalidateQueries({ queryKey: MISSIONS_QUERY_KEYS.list });
+    } catch (error) {
+      setActionErr(
+        error instanceof ApiError
+          ? error.message
+          : `Unable to ${action} space mission.`,
+      );
+    } finally {
+      setMissionBusyId(null);
     }
   }
 
@@ -515,6 +602,132 @@ export function SpaceDetailClient({ spaceId }: { spaceId: string }) {
                 </CardContent>
               </Card>
             </div>
+
+            <Card>
+              <CardHeader>
+                <div className="flex items-center gap-2">
+                  <Target className="h-4 w-4 text-accent" aria-hidden="true" />
+                  <CardTitle>Space missions ({spaceMissions.length})</CardTitle>
+                </div>
+                <CardDescription>
+                  Shared Learning Missions for this space. Each member tracks their
+                  own task progress independently.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {missionsQuery.isError ? (
+                  <ErrorPanel
+                    message="Could not load space missions."
+                    onRetry={() => {
+                      void missionsQuery.refetch();
+                    }}
+                  />
+                ) : spaceMissions.length === 0 ? (
+                  <EmptyState
+                    title="No space missions yet"
+                    description="Create a shared mission below so space members can join and track progress together."
+                  />
+                ) : (
+                  <ul className="space-y-2.5">
+                    {spaceMissions.map((mission) => (
+                      <li
+                        key={mission.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-line bg-panel-alt/50 px-3.5 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            href={`/missions/${encodeURIComponent(mission.id)}`}
+                            className="text-[14px] font-semibold text-ink hover:text-accent"
+                          >
+                            {mission.title}
+                          </Link>
+                          <p className="text-[12px] text-ink-muted">
+                            {MISSION_STATUS_LABELS[mission.status]} ·{' '}
+                            {mission.completedRequiredTasks}/
+                            {mission.totalRequiredTasks} required tasks done
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={missionBusyId === mission.id}
+                            disabled={missionBusyId !== null}
+                            onClick={() => void handleMissionMembership(mission.id, 'join')}
+                          >
+                            Join
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="tertiary"
+                            disabled={missionBusyId !== null}
+                            onClick={() => void handleMissionMembership(mission.id, 'leave')}
+                          >
+                            Leave
+                          </Button>
+                          <Link
+                            href={`/missions/${encodeURIComponent(mission.id)}`}
+                            className="inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-line bg-panel px-2.5 text-[12px] font-medium text-ink hover:bg-panel-alt"
+                          >
+                            Open
+                          </Link>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleCreateSpaceMission(e)}
+                  className="grid items-end gap-2 border-t border-line pt-3 sm:grid-cols-[1fr_1fr_auto]"
+                >
+                  <div>
+                    <label
+                      htmlFor={missionTitleId}
+                      className="mb-1 block text-[12px] font-medium text-ink-muted"
+                    >
+                      New space mission title
+                    </label>
+                    <input
+                      id={missionTitleId}
+                      type="text"
+                      maxLength={160}
+                      value={newMissionTitle}
+                      onChange={(e) => setNewMissionTitle(e.target.value)}
+                      placeholder="e.g. Midterm problem set sprint"
+                      className="h-9 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={missionOutcomeId}
+                      className="mb-1 block text-[12px] font-medium text-ink-muted"
+                    >
+                      Outcome (optional)
+                    </label>
+                    <input
+                      id={missionOutcomeId}
+                      type="text"
+                      maxLength={500}
+                      value={newMissionOutcome}
+                      onChange={(e) => setNewMissionOutcome(e.target.value)}
+                      placeholder="Target deliverable"
+                      className="h-9 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 text-[13px] text-ink"
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    className="h-9"
+                    loading={creatingMission}
+                    disabled={!newMissionTitle.trim()}
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    Create mission
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
 
             {staff && pendingRequests.length > 0 && (
               <Card>

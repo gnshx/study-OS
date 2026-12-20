@@ -45,8 +45,19 @@ export interface FocusParticipantView {
   updatedAt: string;
 }
 
+export interface SessionLinkedResourceSummary {
+  id: string;
+  scope: 'personal' | 'space';
+  spaceId: string | null;
+  title: string;
+  kind: 'pdf' | 'link' | 'image';
+  lifecycle: string;
+  currentVersionId: string | null;
+}
+
 export interface FocusSessionDetail extends FocusSession {
   participant: FocusParticipantView | null;
+  resources: SessionLinkedResourceSummary[];
 }
 
 interface FocusSessionRow {
@@ -396,12 +407,218 @@ export class FocusService {
         [sessionId, actorId],
       );
 
+      let effectiveSpaceId: string | null = row.scope === 'space' ? row.space_id : null;
+      if (row.scope === 'mission' && row.mission_id !== null) {
+        const mRes = await client.query<{ scope: 'personal' | 'space'; space_id: string | null }>(
+          `SELECT scope, space_id FROM missions WHERE id = $1 LIMIT 1`,
+          [row.mission_id],
+        );
+        if (mRes.rows[0]?.scope === 'space') {
+          effectiveSpaceId = mRes.rows[0].space_id;
+        }
+      }
+
+      const resourcesRes = await client.query<{
+        id: string;
+        scope: 'personal' | 'space';
+        space_id: string | null;
+        title: string;
+        kind: 'pdf' | 'link' | 'image';
+        lifecycle: string;
+        current_version_id: string | null;
+      }>(
+        `SELECT r.id, r.scope, r.space_id, r.title, r.kind, r.lifecycle, r.current_version_id
+         FROM session_resources sr
+         JOIN resources r ON r.id = sr.resource_id
+         WHERE sr.session_id = $1
+           AND r.deleted_at IS NULL
+           AND r.lifecycle <> 'deleted'
+           AND (
+             (r.scope = 'personal' AND r.uploader_id = $2)
+             OR (
+               r.scope = 'space'
+               AND EXISTS (
+                 SELECT 1 FROM space_members sm
+                 WHERE sm.space_id = r.space_id AND sm.user_id = $2 AND sm.status = 'active'
+               )
+             )
+           )
+           AND ($3::uuid IS NULL OR (r.scope = 'space' AND r.space_id = $3::uuid))
+         ORDER BY sr.created_at ASC`,
+        [sessionId, actorId, effectiveSpaceId],
+      );
+
       const participantRow = participantRes.rows[0];
       return {
         ...mapFocusSessionRow(row, serverTime),
         participant: participantRow ? mapParticipantRow(participantRow) : null,
+        resources: resourcesRes.rows.map((r) => ({
+          id: r.id,
+          scope: r.scope,
+          spaceId: r.space_id,
+          title: r.title,
+          kind: r.kind,
+          lifecycle: r.lifecycle,
+          currentVersionId: r.current_version_id,
+        })),
       };
     });
+  }
+
+  public async attachSessionResource(
+    actorId: string,
+    sessionId: string,
+    resourceId: string,
+  ): Promise<{ sessionId: string; resource: SessionLinkedResourceSummary }> {
+    return this.database.withTransaction(async (client) => {
+      const sRes = await client.query<{
+        id: string;
+        creator_id: string;
+        scope: 'personal' | 'space' | 'mission';
+        space_id: string | null;
+        mission_id: string | null;
+        mission_scope: 'personal' | 'space' | null;
+        mission_space_id: string | null;
+      }>(
+        `SELECT fs.id, fs.creator_id, fs.scope, fs.space_id, fs.mission_id,
+                m.scope AS mission_scope, m.space_id AS mission_space_id
+         FROM focus_sessions fs
+         LEFT JOIN missions m ON m.id = fs.mission_id
+         WHERE fs.id = $1
+         FOR UPDATE OF fs`,
+        [sessionId],
+      );
+      const session = sRes.rows[0];
+      if (!session) {
+        throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+      }
+
+      if (session.scope === 'personal') {
+        if (session.creator_id !== actorId) {
+          throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+        }
+      } else if (session.scope === 'space') {
+        await this.assertActiveSpaceMember(client, session.space_id!, actorId);
+      } else if (session.scope === 'mission') {
+        await this.assertMissionAccess(client, session.mission_id!, actorId);
+      }
+
+      const effectiveSpaceId =
+        session.scope === 'space'
+          ? session.space_id
+          : session.scope === 'mission' && session.mission_scope === 'space'
+            ? session.mission_space_id
+            : null;
+
+      const rRes = await client.query<{
+        id: string;
+        uploader_id: string;
+        scope: 'personal' | 'space';
+        space_id: string | null;
+        title: string;
+        kind: 'pdf' | 'link' | 'image';
+        lifecycle: string;
+        current_version_id: string | null;
+        deleted_at: Date | string | null;
+        is_active_space_member: boolean;
+      }>(
+        `SELECT r.id, r.uploader_id, r.scope, r.space_id, r.title, r.kind, r.lifecycle,
+                r.current_version_id, r.deleted_at,
+                (sm.status = 'active') AS is_active_space_member
+         FROM resources r
+         LEFT JOIN space_members sm
+           ON sm.space_id = r.space_id AND sm.user_id = $2 AND sm.status = 'active'
+         WHERE r.id = $1
+         LIMIT 1`,
+        [resourceId, actorId],
+      );
+      const resource = rRes.rows[0];
+      if (!resource || resource.deleted_at !== null || resource.lifecycle === 'deleted') {
+        throw new AppError(404, 'NOT_FOUND', 'Resource not found');
+      }
+      const hasResourceAccess =
+        resource.scope === 'personal'
+          ? resource.uploader_id === actorId
+          : Boolean(resource.is_active_space_member);
+      if (!hasResourceAccess) {
+        throw new AppError(404, 'NOT_FOUND', 'Resource not found');
+      }
+
+      if (effectiveSpaceId !== null) {
+        if (resource.scope !== 'space' || resource.space_id !== effectiveSpaceId) {
+          throw new AppError(
+            422,
+            'INVALID_STATE',
+            'Space sessions can only link resources belonging to the same space; copy-share first',
+          );
+        }
+      }
+
+      await client.query(
+        `INSERT INTO session_resources (session_id, resource_id, added_by)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (session_id, resource_id) DO NOTHING`,
+        [sessionId, resourceId, actorId],
+      );
+
+      return {
+        sessionId,
+        resource: {
+          id: resource.id,
+          scope: resource.scope,
+          spaceId: resource.space_id,
+          title: resource.title,
+          kind: resource.kind,
+          lifecycle: resource.lifecycle,
+          currentVersionId: resource.current_version_id,
+        },
+      };
+    });
+  }
+
+  public async detachSessionResource(
+    actorId: string,
+    sessionId: string,
+    resourceId: string,
+  ): Promise<{ ok: true; sessionId: string; resourceId: string }> {
+    await this.database.withTransaction(async (client) => {
+      const sRes = await client.query<{
+        id: string;
+        creator_id: string;
+        scope: 'personal' | 'space' | 'mission';
+        space_id: string | null;
+        mission_id: string | null;
+      }>(
+        `SELECT id, creator_id, scope, space_id, mission_id
+         FROM focus_sessions
+         WHERE id = $1
+         FOR UPDATE`,
+        [sessionId],
+      );
+      const session = sRes.rows[0];
+      if (!session) {
+        throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+      }
+      if (session.scope === 'personal') {
+        if (session.creator_id !== actorId) {
+          throw new AppError(404, 'NOT_FOUND', 'Focus session not found');
+        }
+      } else if (session.scope === 'space') {
+        await this.assertActiveSpaceMember(client, session.space_id!, actorId);
+      } else if (session.scope === 'mission') {
+        await this.assertMissionAccess(client, session.mission_id!, actorId);
+      }
+
+      const delRes = await client.query(
+        `DELETE FROM session_resources WHERE session_id = $1 AND resource_id = $2`,
+        [sessionId, resourceId],
+      );
+      if ((delRes.rowCount ?? 0) === 0) {
+        throw new AppError(404, 'NOT_FOUND', 'Linked resource not found');
+      }
+    });
+
+    return { ok: true, sessionId, resourceId };
   }
 
   public async applyAction(

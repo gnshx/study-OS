@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Put, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Put, Req } from '@nestjs/common';
 import {
   type Milestone,
   type MilestoneCreate,
@@ -12,12 +12,14 @@ import {
   type TaskProgressUpdate,
   TaskProgressUpdateSchema,
   UuidSchema,
+  z,
 } from '@studyos/contracts';
 import type { Request } from 'express';
 import type { Actor } from '../auth/auth.types.js';
 import { AppError } from '../common/app-error.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
+  type LinkedResourceSummary,
   type MissionDetail,
   type MissionPatch,
   MissionPatchSchema,
@@ -25,6 +27,12 @@ import {
   type MissionSummary,
   type TaskProgressRecord,
 } from './missions.service.js';
+
+const AttachResourceBodySchema = z
+  .object({
+    resourceId: UuidSchema,
+  })
+  .strict();
 
 function requireActor(req: Request): Actor {
   if (!req.actor) {
@@ -101,6 +109,28 @@ export class MissionsController {
   ): Promise<{ missionId: string; userId: string; status: 'left'; left: true }> {
     const actor = requireActor(req);
     return this.missionsService.leaveMission(actor.userId, missionId);
+  }
+
+  @Post(':id/resources')
+  @HttpCode(201)
+  public async attachResource(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) missionId: string,
+    @Body(new ZodValidationPipe(AttachResourceBodySchema)) body: z.infer<typeof AttachResourceBodySchema>,
+  ): Promise<{ missionId: string; resource: LinkedResourceSummary }> {
+    const actor = requireActor(req);
+    return this.missionsService.attachMissionResource(actor.userId, missionId, body.resourceId);
+  }
+
+  @Delete(':id/resources/:resourceId')
+  @HttpCode(200)
+  public async detachResource(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) missionId: string,
+    @Param('resourceId', new ZodValidationPipe(UuidSchema)) resourceId: string,
+  ): Promise<{ ok: true; missionId: string; resourceId: string }> {
+    const actor = requireActor(req);
+    return this.missionsService.detachMissionResource(actor.userId, missionId, resourceId);
   }
 }
 

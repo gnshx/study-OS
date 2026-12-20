@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Query, Req } from '@nestjs/common';
 import {
   type FocusSession,
   type FocusSessionAction,
@@ -20,7 +20,14 @@ import {
   FocusReflectionApiSchema,
   FocusService,
   type FocusSessionDetail,
+  type SessionLinkedResourceSummary,
 } from './focus.service.js';
+
+const AttachSessionResourceBodySchema = z
+  .object({
+    resourceId: UuidSchema,
+  })
+  .strict();
 
 const SessionListQuerySchema = z.object({
   state: FocusSessionStateSchema.optional(),
@@ -107,5 +114,28 @@ export class FocusController {
   ): Promise<FocusParticipantView> {
     const actor = requireActor(req);
     return this.focusService.putReflection(actor.userId, sessionId, body);
+  }
+
+  @Post(':id/resources')
+  @HttpCode(201)
+  public async attachResource(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) sessionId: string,
+    @Body(new ZodValidationPipe(AttachSessionResourceBodySchema))
+    body: z.infer<typeof AttachSessionResourceBodySchema>,
+  ): Promise<{ sessionId: string; resource: SessionLinkedResourceSummary }> {
+    const actor = requireActor(req);
+    return this.focusService.attachSessionResource(actor.userId, sessionId, body.resourceId);
+  }
+
+  @Delete(':id/resources/:resourceId')
+  @HttpCode(200)
+  public async detachResource(
+    @Req() req: Request,
+    @Param('id', new ZodValidationPipe(UuidSchema)) sessionId: string,
+    @Param('resourceId', new ZodValidationPipe(UuidSchema)) resourceId: string,
+  ): Promise<{ ok: true; sessionId: string; resourceId: string }> {
+    const actor = requireActor(req);
+    return this.focusService.detachSessionResource(actor.userId, sessionId, resourceId);
   }
 }

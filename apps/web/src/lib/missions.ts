@@ -6,6 +6,8 @@ import {
   MissionSchema,
   MissionStatusSchema,
   PlannerQuerySchema,
+  ResourceKindSchema,
+  ResourceLifecycleSchema,
   ScopeSchema,
   TaskCreateSchema,
   TaskProgressStateSchema,
@@ -160,10 +162,68 @@ export type MissionDetailMilestone = z.infer<typeof MissionDetailMilestoneSchema
 export type _MissionDetailMilestoneExtendsMilestone =
   MissionDetailMilestone extends Milestone ? true : never;
 
+export const LinkedResourceSummarySchema = z
+  .object({
+    id: UuidSchema,
+    title: z.string().trim().min(1).max(200),
+    kind: ResourceKindSchema,
+    scope: ScopeSchema,
+    spaceId: UuidSchema.nullable(),
+    lifecycle: ResourceLifecycleSchema,
+    currentVersionId: UuidSchema.nullable().optional(),
+    versionId: UuidSchema.nullable().optional(),
+    pageCount: z.number().int().min(0).nullable().optional(),
+    sourceUrl: z.string().nullable().optional(),
+    attachedAt: IsoDateTimeSchema.optional(),
+  })
+  .passthrough();
+export type LinkedResourceSummary = z.infer<typeof LinkedResourceSummarySchema>;
+
+export const MissionMembershipResponseSchema = z
+  .object({
+    missionId: UuidSchema.optional(),
+    userId: UuidSchema.optional(),
+    status: z.enum(['active', 'left']).optional(),
+    joined: z.boolean().optional(),
+    left: z.boolean().optional(),
+    ok: z.boolean().optional(),
+  })
+  .passthrough();
+export type MissionMembershipResponse = z.infer<
+  typeof MissionMembershipResponseSchema
+>;
+
+export const ResourceLinkActionResponseSchema = z
+  .object({
+    ok: z.boolean().optional(),
+    attached: z.boolean().optional(),
+    detached: z.boolean().optional(),
+    missionId: UuidSchema.optional(),
+    sessionId: UuidSchema.optional(),
+    resourceId: UuidSchema.optional(),
+    resource: LinkedResourceSummarySchema.optional(),
+  })
+  .passthrough();
+export type ResourceLinkActionResponse = z.infer<
+  typeof ResourceLinkActionResponseSchema
+>;
+
+export function isResourceCompatibleWithScope(
+  resource: { scope: 'personal' | 'space'; spaceId: string | null },
+  targetScope: 'personal' | 'space',
+  targetSpaceId: string | null,
+): boolean {
+  if (targetScope === 'space') {
+    return resource.scope === 'space' && resource.spaceId === targetSpaceId;
+  }
+  return resource.scope === 'personal';
+}
+
 const RawMissionDetailResponseSchema = z.union([
   z.object({
     mission: MissionSchema,
     milestones: z.array(RawMissionDetailMilestoneSchema),
+    resources: z.array(LinkedResourceSummarySchema).optional(),
   }),
   z
     .object({
@@ -183,6 +243,7 @@ const RawMissionDetailResponseSchema = z.union([
       totalRequiredTasks: z.number().int().min(0).optional(),
       completedRequiredTasks: z.number().int().min(0).optional(),
       milestones: z.array(RawMissionDetailMilestoneSchema),
+      resources: z.array(LinkedResourceSummarySchema).optional(),
     })
     .refine(hasValidScopeParent, {
       message:
@@ -194,6 +255,7 @@ const RawMissionDetailResponseSchema = z.union([
 export type MissionDetailResponse = {
   mission: Mission;
   milestones: MissionDetailMilestone[];
+  resources: LinkedResourceSummary[];
 };
 
 export const MissionDetailResponseSchema =
@@ -214,6 +276,7 @@ export const MissionDetailResponseSchema =
       return {
         mission: raw.mission,
         milestones,
+        resources: raw.resources ?? [],
       };
     }
 
@@ -232,7 +295,7 @@ export const MissionDetailResponseSchema =
       createdAt: raw.createdAt,
       updatedAt: raw.updatedAt,
     };
-    return { mission, milestones };
+    return { mission, milestones, resources: raw.resources ?? [] };
   });
 
 export const MissionPatchInputSchema = z
@@ -433,6 +496,73 @@ export async function updateTaskProgress(
     schema: TaskProgressUpdateResponseSchema,
     signal,
   });
+}
+
+export async function joinMission(
+  missionId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<MissionMembershipResponse> {
+  const validId = UuidSchema.parse(missionId);
+  return apiFetch(`/api/v1/missions/${encodeURIComponent(validId)}/join`, {
+    method: 'POST',
+    csrfToken: resolveCsrfToken(csrfToken),
+    schema: MissionMembershipResponseSchema,
+    signal,
+  });
+}
+
+export async function leaveMission(
+  missionId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<MissionMembershipResponse> {
+  const validId = UuidSchema.parse(missionId);
+  return apiFetch(`/api/v1/missions/${encodeURIComponent(validId)}/leave`, {
+    method: 'POST',
+    csrfToken: resolveCsrfToken(csrfToken),
+    schema: MissionMembershipResponseSchema,
+    signal,
+  });
+}
+
+export async function attachMissionResource(
+  missionId: string,
+  resourceId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<ResourceLinkActionResponse> {
+  const validMissionId = UuidSchema.parse(missionId);
+  const validResourceId = UuidSchema.parse(resourceId);
+  return apiFetch(
+    `/api/v1/missions/${encodeURIComponent(validMissionId)}/resources`,
+    {
+      method: 'POST',
+      body: { resourceId: validResourceId },
+      csrfToken: resolveCsrfToken(csrfToken),
+      schema: ResourceLinkActionResponseSchema,
+      signal,
+    },
+  );
+}
+
+export async function detachMissionResource(
+  missionId: string,
+  resourceId: string,
+  csrfToken?: string,
+  signal?: AbortSignal,
+): Promise<ResourceLinkActionResponse | undefined> {
+  const validMissionId = UuidSchema.parse(missionId);
+  const validResourceId = UuidSchema.parse(resourceId);
+  return apiFetch(
+    `/api/v1/missions/${encodeURIComponent(validMissionId)}/resources/${encodeURIComponent(validResourceId)}`,
+    {
+      method: 'DELETE',
+      csrfToken: resolveCsrfToken(csrfToken),
+      schema: z.union([ResourceLinkActionResponseSchema, z.undefined()]),
+      signal,
+    },
+  );
 }
 
 export async function getPlanner(
