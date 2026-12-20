@@ -1,51 +1,56 @@
-import { useState } from "react";
-import { Button, TextInput } from "react-native";
-import { router } from "expo-router";
-import { Screen, Card, StatusBanner } from "../src/components/ui";
-import { mobileApi } from "../src/lib/api";
-import { setStoredToken } from "../src/lib/api-client";
+import React, { useState } from 'react';
+import { router } from 'expo-router';
+import { Pressable, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
+import { clearSessionTokens } from '../src/lib/api-client';
+import { colors, spacing } from '../src/theme';
 
-export default function AuthScreen() {
-  const [token, setToken] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  async function handleSignIn() {
-    setError(null);
-    setLoading(true);
-    try {
-      await setStoredToken(token.trim());
-      await mobileApi.bootstrapAuth();
-      router.replace("/");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
+export default function AuthScreen(): React.ReactElement {
+  const palette = useColorScheme() === 'dark' ? colors.dark : colors.light;
+  const [email, setEmail] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
 
   return (
-    <Screen>
-      <Card
-        title="Sign in to StudyOS"
-        subtitle="Paste an OIDC access token (or local dev fixture token) to bootstrap your 18+ account."
+    <View style={[styles.container, { backgroundColor: palette.bg }]}>
+      <Text style={[styles.heading, { color: palette.text }]}>Sign in to StudyOS</Text>
+      <Text style={[styles.sub, { color: palette.textMuted }]}>
+        Adults 18+ only. Use your verified university or personal OIDC account once EAS auth is configured.
+      </Text>
+      <TextInput
+        value={email}
+        onChangeText={setEmail}
+        placeholder="you@university.edu"
+        placeholderTextColor={palette.textMuted}
+        autoCapitalize="none"
+        keyboardType="email-address"
+        style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.surface }]}
+      />
+      <Pressable
+        style={[styles.button, { backgroundColor: palette.accent }]}
+        onPress={() => {
+          setMessage('OIDC sign-in requires configuring EXPO_PUBLIC_API_URL and your identity provider client ID.');
+        }}
       >
-        <TextInput
-          value={token}
-          onChangeText={setToken}
-          placeholder="Bearer token"
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          style={{ borderWidth: 1, borderRadius: 8, padding: 12 }}
-        />
-        {error ? <StatusBanner tone="danger" text={error} /> : null}
-        <Button
-          title={loading ? "Signing in..." : "Continue"}
-          disabled={loading || !token.trim()}
-          onPress={handleSignIn}
-        />
-      </Card>
-    </Screen>
+        <Text style={{ color: palette.accentText, fontWeight: '600' }}>Continue with OIDC</Text>
+      </Pressable>
+      <Pressable
+        style={[styles.secondaryBtn, { borderColor: palette.border }]}
+        onPress={async () => {
+          await clearSessionTokens();
+          router.replace('/(tabs)');
+        }}
+      >
+        <Text style={{ color: palette.text }}>Clear local session & go back</Text>
+      </Pressable>
+      {message ? <Text style={{ color: palette.warn, fontSize: 13 }}>{message}</Text> : null}
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { flex: 1, padding: spacing.md, gap: spacing.md },
+  heading: { fontSize: 22, fontWeight: '700' },
+  sub: { fontSize: 14 },
+  input: { borderWidth: 1, borderRadius: 10, padding: spacing.md, fontSize: 15 },
+  button: { borderRadius: 10, padding: spacing.md, alignItems: 'center' },
+  secondaryBtn: { borderWidth: 1, borderRadius: 10, padding: spacing.md, alignItems: 'center' },
+});

@@ -1,54 +1,25 @@
-import { useEffect, useState } from "react";
-import { ScrollView, Button, TextInput } from "react-native";
-import { Screen, Card, StatusBanner } from "../src/components/ui";
-import { mobileApi, BuddyProposal } from "../src/lib/api";
+import React from 'react';
+import { StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { colors, spacing } from '../src/theme';
 
-export default function BuddyScreen() {
-  const [proposals, setProposals] = useState<BuddyProposal[]>([]);
-  const [note, setNote] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    mobileApi
-      .listBuddyProposals()
-      .then((res) => setProposals(res.items))
-      .catch((err: Error) => setNotice(err.message));
-  }, []);
-
-  async function handleConfirm(id: string) {
-    try {
-      await mobileApi.confirmBuddyProposal(id);
-      setNotice("Proposal confirmed.");
-      setProposals((prev) => prev.filter((p) => p.id !== id));
-    } catch (err) {
-      setNotice((err as Error).message);
-    }
-  }
+export default function BuddyScreen(): React.ReactElement {
+  const palette = useColorScheme() === 'dark' ? colors.dark : colors.light;
 
   return (
-    <Screen>
-      <ScrollView contentContainerStyle={{ gap: 12 }}>
-        {notice ? <StatusBanner text={notice} /> : null}
-        <Card
-          title="StudyBuddy"
-          subtitle="Permission-based companion. Every memory and scheduled action requires confirmation."
-        >
-          <TextInput
-            value={note}
-            onChangeText={setNote}
-            placeholder="Quick study goal or question (ask full cited Q&A on web)"
-            style={{ borderWidth: 1, borderRadius: 8, padding: 12 }}
-          />
-        </Card>
-        {proposals.map((p) => (
-          <Card key={p.id} title={p.kind} subtitle={p.summary}>
-            <Button title="Confirm" onPress={() => handleConfirm(p.id)} />
-          </Card>
-        ))}
-        {proposals.length === 0 ? (
-          <StatusBanner text="No pending StudyBuddy proposals right now." />
-        ) : null}
-      </ScrollView>
-    </Screen>
+    <View style={[styles.container, { backgroundColor: palette.bg }]}>
+      <Text style={[styles.heading, { color: palette.text }]}>StudyBuddy</Text>
+      <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <Text style={{ color: palette.textMuted }}>
+          Source-grounded chat, consented memory review, and plan proposal confirmation connect to
+          `/api/v1/buddy/*`. Full interactive thread UI unlocks once Expo packages are installed.
+        </Text>
+      </View>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { flex: 1, padding: spacing.md, gap: spacing.md },
+  heading: { fontSize: 22, fontWeight: '700' },
+  card: { borderWidth: 1, borderRadius: 12, padding: spacing.md },
+});

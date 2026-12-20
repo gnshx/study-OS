@@ -1,47 +1,32 @@
-import { useState } from "react";
-import { Button, TextInput } from "react-native";
-import { Screen, Card, StatusBanner } from "../src/components/ui";
-import { mobileApi } from "../src/lib/api";
+import React from 'react';
+import { StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { colors, spacing } from '../src/theme';
 
-export default function SettingsScreen() {
-  const [pushToken, setPushToken] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
-
-  async function handleRegisterPush() {
-    try {
-      await mobileApi.registerPushDevice(pushToken.trim(), "android");
-      setStatus("Android push device registered (encrypted at rest on API).");
-      setPushToken("");
-    } catch (err) {
-      setStatus((err as Error).message);
-    }
-  }
+export default function SettingsScreen(): React.ReactElement {
+  const palette = useColorScheme() === 'dark' ? colors.dark : colors.light;
 
   return (
-    <Screen>
-      <Card
-        title="Push notifications"
-        subtitle="Quiet hours and category toggles configured in web Settings are enforced server-side."
-      >
-        <TextInput
-          value={pushToken}
-          onChangeText={setPushToken}
-          placeholder="FCM / Expo push token"
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={{ borderWidth: 1, borderRadius: 8, padding: 12 }}
-        />
-        <Button
-          title="Register Android device"
-          disabled={!pushToken.trim()}
-          onPress={handleRegisterPush}
-        />
-      </Card>
-      {status ? <StatusBanner text={status} /> : null}
-      <Card
-        title="Privacy & data rights"
-        subtitle="Manage account export, deletion requests, blocked users, and moderation appeals in web Settings."
-      />
-    </Screen>
+    <View style={[styles.container, { backgroundColor: palette.bg }]}>
+      <Text style={[styles.heading, { color: palette.text }]}>Settings & Privacy</Text>
+      <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <Text style={[styles.title, { color: palette.text }]}>Notifications & quiet hours</Text>
+        <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+          Push tokens are registered via POST /api/v1/notifications/devices and encrypted with AES-256-GCM on the API.
+        </Text>
+      </View>
+      <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <Text style={[styles.title, { color: palette.text }]}>Data export & account deletion</Text>
+        <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+          Use /settings on the web app or /api/v1/me/data-requests to request exports or permanent deletion.
+        </Text>
+      </View>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: { flex: 1, padding: spacing.md, gap: spacing.md },
+  heading: { fontSize: 22, fontWeight: '700' },
+  card: { borderWidth: 1, borderRadius: 12, padding: spacing.md, gap: 4 },
+  title: { fontSize: 15, fontWeight: '600' },
+});
