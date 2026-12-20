@@ -1,14 +1,42 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["development", "test", "staging", "production"]
+LlmProvider = Literal["local", "openai_compat"]
+EmbeddingProvider = Literal["local", "openai_compat"]
 MIN_PROD_TOKEN_LENGTH = 24
 DEFAULT_MIN_CHUNK_TARGET_TOKENS = 32
 DEFAULT_MAX_EMBED_ITEM_CHARS = 16_000
+DEFAULT_OPENAI_COMPAT_MODEL = "gpt-4o-mini"
+
+
+def validate_openai_compat_base_url(raw_url: str, app_env: AppEnv) -> str:
+    """Validate and normalize an OpenAI-compatible base URL.
+
+    Rejects non-http(s) schemes, embedded credentials/userinfo, query strings,
+    fragments, and plaintext http:// in staging/production.
+    """
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise ValueError("OPENAI_COMPAT_BASE_URL must not be blank.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ValueError("OPENAI_COMPAT_BASE_URL must be a valid http(s) URL.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("OPENAI_COMPAT_BASE_URL must not include credentials or userinfo.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("OPENAI_COMPAT_BASE_URL must not include query parameters or fragments.")
+    if app_env in ("staging", "production") and parsed.scheme != "https":
+        raise ValueError(
+            f"OPENAI_COMPAT_BASE_URL must use https:// when APP_ENV={app_env}."
+        )
+    normalized_path = parsed.path.rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, normalized_path, "", ""))
 
 
 class WorkerSettings(BaseSettings):
@@ -22,6 +50,13 @@ class WorkerSettings(BaseSettings):
 
     APP_ENV: AppEnv = "production"
     INTERNAL_SERVICE_TOKEN: str = Field(default="", repr=False)
+
+    LLM_PROVIDER: LlmProvider = "local"
+    LLM_MODEL: str = ""
+    EMBEDDING_PROVIDER: EmbeddingProvider = "local"
+    OPENAI_COMPAT_BASE_URL: str = ""
+    OPENAI_COMPAT_API_KEY: str = Field(default="", repr=False)
+    OPENAI_COMPAT_TIMEOUT_SECONDS: float = Field(default=15.0, ge=1.0, le=60.0)
 
     EMBEDDING_MODEL_ID: str = Field(default="det-hash-384-v1", min_length=1)
     EMBEDDING_DIM: int = Field(default=384, ge=8, le=4096)
@@ -51,9 +86,15 @@ class WorkerSettings(BaseSettings):
     MIN_EVIDENCE_SUPPORT_RATIO: float = Field(default=0.35, ge=0.0, le=1.0)
     MAX_CITATION_EXCERPT_CHARS: int = Field(default=400, ge=40, le=2000)
 
-    @field_validator("INTERNAL_SERVICE_TOKEN", mode="before")
+    @field_validator(
+        "INTERNAL_SERVICE_TOKEN",
+        "OPENAI_COMPAT_BASE_URL",
+        "OPENAI_COMPAT_API_KEY",
+        "LLM_MODEL",
+        mode="before",
+    )
     @classmethod
-    def _strip_service_token(cls, value: object) -> object:
+    def _strip_secret_and_url_strings(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip()
         return value
@@ -77,11 +118,29 @@ class WorkerSettings(BaseSettings):
                 f"Chunk step (CHUNK_TARGET_TOKENS - CHUNK_OVERLAP_TOKENS) must be at least {min_step}."
             )
 
+        if self.OPENAI_COMPAT_BASE_URL:
+            self.OPENAI_COMPAT_BASE_URL = validate_openai_compat_base_url(
+                self.OPENAI_COMPAT_BASE_URL, self.APP_ENV
+            )
+
+        uses_openai_compat = (
+            self.LLM_PROVIDER == "openai_compat"
+            or self.EMBEDDING_PROVIDER == "openai_compat"
+        )
+        if uses_openai_compat and not self.OPENAI_COMPAT_BASE_URL:
+            raise ValueError(
+                "OPENAI_COMPAT_BASE_URL is required when LLM_PROVIDER or EMBEDDING_PROVIDER is openai_compat."
+            )
+
         if self.APP_ENV in ("staging", "production"):
             if len(self.INTERNAL_SERVICE_TOKEN) < MIN_PROD_TOKEN_LENGTH:
                 raise ValueError(
                     f"INTERNAL_SERVICE_TOKEN must be at least {MIN_PROD_TOKEN_LENGTH} "
                     f"characters when APP_ENV={self.APP_ENV}."
+                )
+            if uses_openai_compat and not self.OPENAI_COMPAT_API_KEY:
+                raise ValueError(
+                    f"OPENAI_COMPAT_API_KEY is required for openai_compat when APP_ENV={self.APP_ENV}."
                 )
 
         return self

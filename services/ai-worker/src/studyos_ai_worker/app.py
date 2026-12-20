@@ -21,8 +21,13 @@ from studyos_ai_worker.config import (
     DEFAULT_MIN_CHUNK_TARGET_TOKENS,
     WorkerSettings,
 )
-from studyos_ai_worker.embedder import DeterministicHashEmbedder
+from studyos_ai_worker.embedder import Embedder
 from studyos_ai_worker.pdf_parser import PdfParseError, parse_pdf_bytes
+from studyos_ai_worker.providers import (
+    EmbeddingProviderError,
+    create_embedder,
+    generate_grounded_answer,
+)
 from studyos_ai_worker.security import require_service_token
 from studyos_ai_worker.verifier import AuthorizedChunk, verify_grounded_answer
 
@@ -261,13 +266,30 @@ class VerifyAnswerResponse(BaseModel):
     support_ratio: float = Field(alias="supportRatio")
 
 
+class GenerateAnswerRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    question: str = Field(min_length=1, max_length=2000)
+    authorized_chunks: list[AuthorizedChunkInput] = Field(alias="authorizedChunks", max_length=64)
+    min_support_ratio: float | None = Field(default=None, alias="minSupportRatio", ge=0.0, le=1.0)
+
+
+class GenerateAnswerResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider: Literal["local", "openai_compat"]
+    model_id: str = Field(alias="modelId")
+    status: Literal["grounded", "abstained"]
+    answer: str
+    citations: list[CitationResponse]
+    reason: str
+    support_ratio: float = Field(alias="supportRatio")
+
+
 def create_app(settings: WorkerSettings | None = None) -> FastAPI:
     """Create the isolated internal-only FastAPI AI & ingestion worker app."""
     resolved_settings = settings or WorkerSettings()
-    embedder = DeterministicHashEmbedder(
-        dim=resolved_settings.EMBEDDING_DIM,
-        model_id=resolved_settings.EMBEDDING_MODEL_ID,
-    )
+    embedder = create_embedder(resolved_settings)
 
     app = FastAPI(
         title="StudyOS AI Worker",
@@ -455,8 +477,11 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
                 f"Each text item must be at most {cfg.MAX_EMBED_ITEM_CHARS} characters.",
             )
 
-        active_embedder: DeterministicHashEmbedder = app.state.embedder
-        vectors = active_embedder.embed_texts(payload.texts)
+        active_embedder: Embedder = app.state.embedder
+        try:
+            vectors = active_embedder.embed_texts(payload.texts)
+        except EmbeddingProviderError as exc:
+            return _error_response(status.HTTP_502_BAD_GATEWAY, exc.code, exc.message)
         logger.info(
             "embed_batch_completed model_id=%s dim=%d count=%d",
             active_embedder.model_id,
@@ -515,6 +540,72 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
             len(result.citations),
         )
         return VerifyAnswerResponse(
+            status=result.status,
+            answer=result.answer,
+            citations=[
+                CitationResponse(
+                    ordinal=c.ordinal,
+                    resourceId=c.resource_id,
+                    versionId=c.version_id,
+                    chunkId=c.chunk_id,
+                    pageStart=c.page_start,
+                    pageEnd=c.page_end,
+                    excerpt=c.excerpt,
+                    excerptHash=c.excerpt_hash,
+                )
+                for c in result.citations
+            ],
+            reason=result.reason,
+            supportRatio=result.support_ratio,
+        )
+
+    @app.post(
+        "/internal/v1/generate-answer",
+        response_model=GenerateAnswerResponse,
+        response_model_by_alias=True,
+        dependencies=[Depends(require_service_token)],
+    )
+    def generate_answer(payload: GenerateAnswerRequest) -> GenerateAnswerResponse | JSONResponse:
+        cfg: WorkerSettings = app.state.settings
+        seen_ids: set[str] = set()
+        authorized_chunks: list[AuthorizedChunk] = []
+        for item in payload.authorized_chunks:
+            if item.chunk_id in seen_ids:
+                return _error_response(
+                    422,
+                    "DUPLICATE_CHUNK_ID",
+                    "authorizedChunks must contain unique chunkId values.",
+                )
+            seen_ids.add(item.chunk_id)
+            authorized_chunks.append(
+                AuthorizedChunk(
+                    chunk_id=item.chunk_id,
+                    resource_id=item.resource_id,
+                    version_id=item.version_id,
+                    page_start=item.page_start,
+                    page_end=item.page_end,
+                    text=item.text,
+                    heading=item.heading,
+                )
+            )
+
+        generated = generate_grounded_answer(
+            payload.question,
+            authorized_chunks,
+            cfg,
+            min_support_ratio=payload.min_support_ratio,
+        )
+        result = generated.verified
+        logger.info(
+            "answer_generated provider=%s status=%s reason=%s citation_count=%d",
+            generated.provider,
+            result.status,
+            result.reason,
+            len(result.citations),
+        )
+        return GenerateAnswerResponse(
+            provider=generated.provider,
+            modelId=generated.model_id,
             status=result.status,
             answer=result.answer,
             citations=[
