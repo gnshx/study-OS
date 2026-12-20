@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "StudyOS",
+    "slug": "studyos-mobile",
+    "version": "0.1.0",
+    "scheme": "studyos",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "android": {
+      "package": "app.studyos.mobile",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            { "scheme": "studyos", "host": "missions" },
+            { "scheme": "studyos", "host": "focus" },
+            { "scheme": "studyos", "host": "spaces" },
+            { "scheme": "studyos", "host": "library" },
+            { "scheme": "studyos", "host": "buddy" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
