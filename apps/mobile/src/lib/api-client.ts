@@ -1,5 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 
+declare const process: { env: Record<string, string | undefined> };
+
 const TOKEN_KEY = "studyos.access_token";
 const DEFAULT_API_URL = "http://10.0.2.2:4000/api/v1";
 
@@ -19,6 +21,8 @@ export async function setStoredToken(token: string): Promise<void> {
 export async function clearStoredToken(): Promise<void> {
   await SecureStore.deleteItemAsync(TOKEN_KEY);
 }
+
+export const clearSessionTokens = clearStoredToken;
 
 export class MobileApiError extends Error {
   constructor(

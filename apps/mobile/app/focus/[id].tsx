@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
-import { OfflineBanner } from '../src/components/OfflineBanner';
-import { mobileApi, type FocusSessionSummary } from '../src/lib/endpoints';
-import { colors, spacing } from '../src/theme';
+import { OfflineBanner } from '../../src/components/OfflineBanner';
+import { mobileApi, type FocusSessionSummary } from '../../src/lib/endpoints';
+import { colors, spacing } from '../../src/theme';
 
 export default function FocusSessionScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
