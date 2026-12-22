@@ -13,9 +13,11 @@ import {
   createDataRequest,
   createGoal,
   deleteGoal,
+  exchangeOidcCode,
   getSessionCsrfToken,
   logoutSession,
   setSessionCsrfToken,
+  startOidcAuth,
   updatePreferences,
   updateProfile,
 } from '@/lib/session';
@@ -410,5 +412,76 @@ describe('session API helpers and CSRF handling', () => {
     for (const protoKey of ['constructor', '__proto__', 'toString', 'valueOf']) {
       expect(Object.hasOwn(ROADMAP_MODULES, protoKey)).toBe(false);
     }
+  });
+
+  it('calls OIDC PKCE start and exchange endpoints and caches returned CSRF token', async () => {
+    const sampleMe = buildSampleMeResponse();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authorizationUrl: 'https://idp.example.edu/authorize?client_id=studyos',
+            state: 'oidc-state-123',
+            codeChallengeMethod: 'S256',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            user: sampleMe.user,
+            onboardingRequired: true,
+            csrfToken: 'csrf-from-oidc',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const start = await startOidcAuth('web');
+    expect(start.state).toBe('oidc-state-123');
+    expect(start.codeChallengeMethod).toBe('S256');
+    const startCall = getCapturedCall(fetchMock, 0);
+    expect(startCall.url).toContain('/api/v1/auth/oidc/start?platform=web');
+    expect(startCall.init.method).toBe('GET');
+
+    const exchanged = await exchangeOidcCode({
+      code: 'auth-code-abc',
+      state: 'oidc-state-123',
+      adultAttested: true,
+      termsAccepted: true,
+      termsVersion: CURRENT_TERMS_VERSION,
+    });
+    expect(exchanged.onboardingRequired).toBe(true);
+    expect(getSessionCsrfToken()).toBe('csrf-from-oidc');
+    const exchangeCall = getCapturedCall(fetchMock, 1);
+    expect(exchangeCall.url).toContain('/api/v1/auth/oidc/exchange');
+    expect(exchangeCall.init.method).toBe('POST');
+    expect(JSON.parse(String(exchangeCall.init.body))).toEqual({
+      code: 'auth-code-abc',
+      state: 'oidc-state-123',
+      adultAttested: true,
+      termsAccepted: true,
+      termsVersion: CURRENT_TERMS_VERSION,
+    });
+  });
+
+  it('rejects unattested OIDC exchange requests before calling fetch', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      exchangeOidcCode({
+        code: 'auth-code-abc',
+        state: 'oidc-state-123',
+        adultAttested: false as unknown as true,
+        termsAccepted: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+      }),
+    ).rejects.toThrow();
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Query, Req, Res } from '@nestjs/common';
 import type { ApiEnv } from '@studyos/config';
 import {
   type AuthBootstrapRequest,
   AuthBootstrapRequestSchema,
   type AuthBootstrapResponse,
+  z,
 } from '@studyos/contracts';
 import type { Request, Response } from 'express';
 import { AppError } from '../common/app-error.js';
@@ -14,8 +15,17 @@ import {
   DevTokenRequestSchema,
 } from '../me/profile-mappers.js';
 import { Public } from './auth.guard.js';
-import { AuthService } from './auth.service.js';
+import {
+  AuthService,
+  type OidcExchangeRequest,
+  OidcExchangeRequestSchema,
+  type OidcStartResponse,
+} from './auth.service.js';
 import { CSRF_HEADER_NAME, verifyCsrfDoubleSubmit } from './csrf.js';
+
+const OidcStartQuerySchema = z.object({
+  platform: z.enum(['web', 'mobile']).default('web'),
+});
 
 function parseAllowedOrigins(rawCorsOrigin: string): Set<string> {
   return new Set(
@@ -71,6 +81,24 @@ export class AuthController {
   @Get('mode')
   public getMode(): { authMode: 'dev_fixture' | 'oidc' } {
     return this.authService.getAuthMode();
+  }
+
+  @Public()
+  @Get('oidc/start')
+  public async oidcStart(
+    @Query(new ZodValidationPipe(OidcStartQuerySchema)) query: z.infer<typeof OidcStartQuerySchema>,
+  ): Promise<OidcStartResponse> {
+    return this.authService.startOidc(query.platform);
+  }
+
+  @Public()
+  @Post('oidc/exchange')
+  @HttpCode(200)
+  public async oidcExchange(
+    @Body(new ZodValidationPipe(OidcExchangeRequestSchema)) body: OidcExchangeRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AuthBootstrapResponse> {
+    return this.authService.exchangeOidcCode(body, res);
   }
 
   @Public()

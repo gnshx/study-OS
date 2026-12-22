@@ -55,6 +55,42 @@ export const DevTokenResponseSchema = z.object({
 });
 export type DevTokenResponse = z.infer<typeof DevTokenResponseSchema>;
 
+export const OidcStartResponseSchema = z.object({
+  authorizationUrl: z
+    .string()
+    .url()
+    .refine(
+      (raw) => {
+        const parsed = new URL(raw);
+        return (
+          (parsed.protocol === 'https:' ||
+            (process.env.NODE_ENV !== 'production' && parsed.protocol === 'http:')) &&
+          parsed.username === '' &&
+          parsed.password === ''
+        );
+      },
+      { message: 'OIDC authorization URL must use HTTPS without embedded credentials' },
+    ),
+  state: z.string().min(1).max(256),
+  codeChallengeMethod: z.literal('S256'),
+});
+export type OidcStartResponse = z.infer<typeof OidcStartResponseSchema>;
+
+export const OidcExchangeRequestSchema = z
+  .object({
+    code: z.string().trim().min(1).max(2048),
+    state: z.string().trim().min(1).max(256),
+    adultAttested: z.literal(true, {
+      errorMap: () => ({ message: 'Adult (18+) attestation is required' }),
+    }),
+    termsAccepted: z.literal(true, {
+      errorMap: () => ({ message: 'Terms acceptance is required' }),
+    }),
+    termsVersion: z.string().trim().min(1).max(64),
+  })
+  .strict();
+export type OidcExchangeRequest = z.infer<typeof OidcExchangeRequestSchema>;
+
 export const LogoutResponseSchema = z.object({
   ok: z.literal(true),
 });
@@ -220,6 +256,36 @@ export async function requestDevToken(
     schema: DevTokenResponseSchema,
     signal,
   });
+}
+
+export async function startOidcAuth(
+  platform: 'web' | 'mobile' = 'web',
+  signal?: AbortSignal,
+): Promise<OidcStartResponse> {
+  return apiFetch(
+    `/api/v1/auth/oidc/start?platform=${encodeURIComponent(platform)}`,
+    {
+      schema: OidcStartResponseSchema,
+      signal,
+    },
+  );
+}
+
+export async function exchangeOidcCode(
+  input: OidcExchangeRequest,
+  signal?: AbortSignal,
+): Promise<AuthBootstrapResponse> {
+  const validated = OidcExchangeRequestSchema.parse(input);
+  const response = await apiFetch('/api/v1/auth/oidc/exchange', {
+    method: 'POST',
+    body: validated,
+    schema: AuthBootstrapResponseSchema,
+    signal,
+  });
+  if (response.csrfToken) {
+    setSessionCsrfToken(response.csrfToken);
+  }
+  return response;
 }
 
 export async function bootstrapSession(

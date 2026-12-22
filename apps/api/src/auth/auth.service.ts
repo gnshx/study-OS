@@ -8,6 +8,7 @@ import {
   type SessionUser,
   UserRoleSchema,
   UserStatusSchema,
+  z,
 } from '@studyos/contracts';
 import type { Response } from 'express';
 import { AppError } from '../common/app-error.js';
@@ -38,6 +39,71 @@ import type { VerifiedIdentity } from './auth.types.js';
 import { signDevFixtureToken } from './dev-fixture-verifier.js';
 
 const MIN_DEV_SECRET_LENGTH = 16;
+const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
+const OIDC_MAX_PENDING_STATES = 10_000;
+const OIDC_FETCH_TIMEOUT_MS = 5_000;
+
+export const OidcExchangeRequestSchema = z
+  .object({
+    code: z.string().trim().min(1).max(2048),
+    state: z.string().trim().min(16).max(256),
+    adultAttested: z.boolean(),
+    termsAccepted: z.boolean().optional().default(true),
+    termsVersion: z.string().trim().min(1).max(64),
+  })
+  .strict();
+export type OidcExchangeRequest = z.infer<typeof OidcExchangeRequestSchema>;
+
+export interface OidcStartResponse {
+  authorizationUrl: string;
+  state: string;
+  codeChallengeMethod: 'S256';
+}
+
+interface PendingOidcState {
+  codeVerifier: string;
+  redirectUri: string;
+  tokenEndpoint: string;
+  platform: 'web' | 'mobile';
+  expiresAt: number;
+}
+
+interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string | null;
+  redirectUri: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+}
+
+function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');
+  return { codeVerifier, codeChallenge };
+}
+
+function assertHttpsUrl(raw: string, label: string, allowHttpForTest: boolean): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AppError(501, 'SERVICE_UNAVAILABLE', `OIDC_NOT_CONFIGURED: Invalid ${label}`, {
+      reason: 'OIDC_NOT_CONFIGURED',
+    });
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new AppError(501, 'SERVICE_UNAVAILABLE', `OIDC_NOT_CONFIGURED: Invalid ${label}`, {
+      reason: 'OIDC_NOT_CONFIGURED',
+    });
+  }
+  if (parsed.protocol !== 'https:' && !allowHttpForTest) {
+    throw new AppError(501, 'SERVICE_UNAVAILABLE', `OIDC_NOT_CONFIGURED: ${label} must use https://`, {
+      reason: 'OIDC_NOT_CONFIGURED',
+    });
+  }
+  return parsed.toString();
+}
 
 interface UserRow {
   id: string;
@@ -199,12 +265,264 @@ export function setAuthCookies(
 
 @Injectable()
 export class AuthService {
+  private readonly pendingOidcStates = new Map<string, PendingOidcState>();
+  private oidcFetchFn: typeof fetch = fetch;
+  private allowHttpOidcForTest = false;
+  private discoveryCache: {
+    issuer: string;
+    authorizationEndpoint: string;
+    tokenEndpoint: string;
+    expiresAt: number;
+  } | null = null;
+
   public constructor(
     @Inject(API_ENV) private readonly env: ApiEnv,
     @Inject(AUTH_VERIFIER) private readonly verifier: AuthVerifier,
     @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
     @Inject(TelemetryService) private readonly telemetry: TelemetryService,
   ) {}
+
+  public configureOidcFetchForTest(fetchFn: typeof fetch, allowHttp = false): void {
+    this.oidcFetchFn = fetchFn;
+    this.allowHttpOidcForTest = allowHttp;
+    this.discoveryCache = null;
+  }
+
+  private prunePendingOidcStates(nowMs: number): void {
+    for (const [key, entry] of this.pendingOidcStates) {
+      if (entry.expiresAt <= nowMs) {
+        this.pendingOidcStates.delete(key);
+      }
+    }
+    while (this.pendingOidcStates.size >= OIDC_MAX_PENDING_STATES) {
+      const oldestKey = this.pendingOidcStates.keys().next().value;
+      if (typeof oldestKey !== 'string') {
+        break;
+      }
+      this.pendingOidcStates.delete(oldestKey);
+    }
+  }
+
+  private async resolveOidcConfig(platform: 'web' | 'mobile'): Promise<OidcConfig> {
+    if (this.env.AUTH_MODE !== 'oidc') {
+      throw new AppError(
+        501,
+        'SERVICE_UNAVAILABLE',
+        'OIDC_NOT_CONFIGURED: AUTH_MODE is not set to oidc',
+        { reason: 'OIDC_NOT_CONFIGURED' },
+      );
+    }
+
+    const issuerRaw = this.env.OIDC_ISSUER?.trim() || process.env.OIDC_ISSUER?.trim() || '';
+    const clientId = process.env.OIDC_CLIENT_ID?.trim() || '';
+    const clientSecret = process.env.OIDC_CLIENT_SECRET?.trim() || null;
+    const redirectUriRaw =
+      platform === 'mobile'
+        ? process.env.OIDC_MOBILE_REDIRECT_URI?.trim() || process.env.OIDC_REDIRECT_URI?.trim() || ''
+        : process.env.OIDC_REDIRECT_URI?.trim() || '';
+
+    if (!issuerRaw || !clientId || !redirectUriRaw) {
+      throw new AppError(
+        501,
+        'SERVICE_UNAVAILABLE',
+        'OIDC_NOT_CONFIGURED: OIDC issuer, client ID, or redirect URI is missing',
+        { reason: 'OIDC_NOT_CONFIGURED' },
+      );
+    }
+
+    const issuer = assertHttpsUrl(issuerRaw, 'OIDC_ISSUER', this.allowHttpOidcForTest).replace(/\/+$/, '');
+    let redirectUri = redirectUriRaw;
+    if (platform === 'web') {
+      redirectUri = assertHttpsUrl(redirectUriRaw, 'OIDC_REDIRECT_URI', this.allowHttpOidcForTest);
+    } else {
+      let parsedMobile: URL;
+      try {
+        parsedMobile = new URL(redirectUriRaw);
+      } catch {
+        throw new AppError(501, 'SERVICE_UNAVAILABLE', 'OIDC_NOT_CONFIGURED: Invalid OIDC_MOBILE_REDIRECT_URI', {
+          reason: 'OIDC_NOT_CONFIGURED',
+        });
+      }
+      if (parsedMobile.username !== '' || parsedMobile.password !== '') {
+        throw new AppError(501, 'SERVICE_UNAVAILABLE', 'OIDC_NOT_CONFIGURED: Invalid OIDC_MOBILE_REDIRECT_URI', {
+          reason: 'OIDC_NOT_CONFIGURED',
+        });
+      }
+      redirectUri = parsedMobile.toString();
+    }
+
+    const nowMs = Date.now();
+    if (this.discoveryCache && this.discoveryCache.issuer === issuer && nowMs < this.discoveryCache.expiresAt) {
+      return {
+        issuer,
+        clientId,
+        clientSecret,
+        redirectUri,
+        authorizationEndpoint: this.discoveryCache.authorizationEndpoint,
+        tokenEndpoint: this.discoveryCache.tokenEndpoint,
+      };
+    }
+
+    let authorizationEndpoint = `${issuer}/protocol/openid-connect/auth`;
+    let tokenEndpoint = `${issuer}/protocol/openid-connect/token`;
+    try {
+      const discoveryRes = await this.oidcFetchFn(`${issuer}/.well-known/openid-configuration`, {
+        method: 'GET',
+        redirect: 'error',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+      });
+      if (discoveryRes.ok) {
+        const doc = (await discoveryRes.json()) as {
+          authorization_endpoint?: unknown;
+          token_endpoint?: unknown;
+        };
+        if (typeof doc.authorization_endpoint === 'string' && typeof doc.token_endpoint === 'string') {
+          authorizationEndpoint = assertHttpsUrl(
+            doc.authorization_endpoint,
+            'authorization_endpoint',
+            this.allowHttpOidcForTest,
+          );
+          tokenEndpoint = assertHttpsUrl(
+            doc.token_endpoint,
+            'token_endpoint',
+            this.allowHttpOidcForTest,
+          );
+        }
+      }
+    } catch {
+      // Fallback to conventional endpoints when discovery is unreachable.
+    }
+
+    this.discoveryCache = {
+      issuer,
+      authorizationEndpoint,
+      tokenEndpoint,
+      expiresAt: nowMs + OIDC_STATE_TTL_MS,
+    };
+
+    return {
+      issuer,
+      clientId,
+      clientSecret,
+      redirectUri,
+      authorizationEndpoint,
+      tokenEndpoint,
+    };
+  }
+
+  public async startOidc(platform: 'web' | 'mobile' = 'web'): Promise<OidcStartResponse> {
+    const config = await this.resolveOidcConfig(platform);
+    const { codeVerifier, codeChallenge } = generatePkcePair();
+    const state = randomBytes(24).toString('base64url');
+    const nowMs = Date.now();
+
+    this.prunePendingOidcStates(nowMs);
+    this.pendingOidcStates.set(state, {
+      codeVerifier,
+      redirectUri: config.redirectUri,
+      tokenEndpoint: config.tokenEndpoint,
+      platform,
+      expiresAt: nowMs + OIDC_STATE_TTL_MS,
+    });
+
+    const authUrl = new URL(config.authorizationEndpoint);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', config.clientId);
+    authUrl.searchParams.set('redirect_uri', config.redirectUri);
+    authUrl.searchParams.set('scope', 'openid email profile');
+    authUrl.searchParams.set('state', state);
+    authUrl.searchParams.set('code_challenge', codeChallenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+
+    return {
+      authorizationUrl: authUrl.toString(),
+      state,
+      codeChallengeMethod: 'S256',
+    };
+  }
+
+  public async exchangeOidcCode(
+    input: OidcExchangeRequest,
+    res: Response,
+  ): Promise<AuthBootstrapResponse> {
+    if (input.adultAttested !== true) {
+      throw new AppError(400, 'BAD_REQUEST', 'Adult (18+) attestation is required');
+    }
+    if (input.termsAccepted !== true) {
+      throw new AppError(400, 'BAD_REQUEST', 'Terms acceptance is required');
+    }
+
+    const pending = this.pendingOidcStates.get(input.state);
+    this.pendingOidcStates.delete(input.state);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Invalid or expired OIDC state parameter');
+    }
+
+    const clientId = process.env.OIDC_CLIENT_ID?.trim() || '';
+    const clientSecret = process.env.OIDC_CLIENT_SECRET?.trim() || '';
+    if (!clientId) {
+      throw new AppError(
+        501,
+        'SERVICE_UNAVAILABLE',
+        'OIDC_NOT_CONFIGURED: OIDC_CLIENT_ID is missing',
+        { reason: 'OIDC_NOT_CONFIGURED' },
+      );
+    }
+
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code: input.code,
+      redirect_uri: pending.redirectUri,
+      client_id: clientId,
+      code_verifier: pending.codeVerifier,
+    });
+    if (clientSecret) {
+      form.set('client_secret', clientSecret);
+    }
+
+    let tokenRes: globalThis.Response;
+    try {
+      tokenRes = await this.oidcFetchFn(pending.tokenEndpoint, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+      });
+    } catch {
+      throw new AppError(503, 'SERVICE_UNAVAILABLE', 'OIDC token endpoint unavailable');
+    }
+
+    if (!tokenRes.ok) {
+      throw new AppError(401, 'UNAUTHORIZED', 'OIDC authorization code exchange failed');
+    }
+
+    let tokenBody: { id_token?: unknown };
+    try {
+      tokenBody = (await tokenRes.json()) as { id_token?: unknown };
+    } catch {
+      throw new AppError(401, 'UNAUTHORIZED', 'OIDC token response was invalid');
+    }
+
+    const idToken = typeof tokenBody.id_token === 'string' ? tokenBody.id_token.trim() : '';
+    if (!idToken) {
+      throw new AppError(401, 'UNAUTHORIZED', 'OIDC token response did not include an id_token');
+    }
+
+    return this.bootstrap(
+      idToken,
+      {
+        identityToken: idToken,
+        adultAttested: input.adultAttested,
+        termsVersion: input.termsVersion,
+      },
+      res,
+    );
+  }
 
   public getAuthMode(): { authMode: 'dev_fixture' | 'oidc' } {
     return {

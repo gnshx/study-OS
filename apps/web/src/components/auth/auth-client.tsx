@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import {
   ApiStatusBadge,
   Button,
@@ -28,8 +28,10 @@ import {
   CURRENT_TERMS_VERSION,
   SESSION_QUERY_KEYS,
   bootstrapSession,
+  exchangeOidcCode,
   getAuthMode,
   requestDevToken,
+  startOidcAuth,
 } from '@/lib/session';
 
 interface FieldErrors {
@@ -63,6 +65,9 @@ export function AuthClient() {
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [identityToken, setIdentityToken] = useState('');
+  const [oidcCallback, setOidcCallback] = useState<{ code: string; state: string } | null>(null);
+  const [oidcStarting, setOidcStarting] = useState(false);
+  const [oidcConfigMessage, setOidcConfigMessage] = useState<string | null>(null);
   const [adultAttested, setAdultAttested] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -80,6 +85,59 @@ export function AuthClient() {
 
   const authMode = authModeQuery.data?.authMode;
 
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code')?.trim();
+    const state = params.get('state')?.trim();
+    const oauthError = params.get('error')?.trim();
+
+    if (oauthError) {
+      setSubmitError({
+        message: 'Identity provider returned an error during sign-in. Please try again.',
+      });
+      return;
+    }
+
+    if (code && state) {
+      setOidcCallback({ code, state });
+      // Remove one-time authorization code from the URL bar right away.
+      window.history.replaceState(null, '', '/auth');
+    }
+  }, []);
+
+  async function handleStartOidc(): Promise<void> {
+    setSubmitError(null);
+    setOidcConfigMessage(null);
+    setOidcStarting(true);
+    try {
+      const start = await startOidcAuth('web');
+      window.location.assign(start.authorizationUrl);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 501) {
+        setOidcConfigMessage(
+          'Single Sign-On is not configured in this environment yet. Set OIDC_ISSUER, OIDC_AUDIENCE, OIDC_JWKS_URI, OIDC_CLIENT_ID, and OIDC_REDIRECT_URI on the API server.',
+        );
+      } else if (error instanceof ApiError) {
+        setSubmitError({
+          message: error.message,
+          requestId: error.requestId !== 'client' ? error.requestId : undefined,
+        });
+      } else {
+        setSubmitError({
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Could not start Single Sign-On right now.',
+        });
+      }
+    } finally {
+      setOidcStarting(false);
+    }
+  }
+
   function validateField(field: keyof FieldErrors): string | undefined {
     if (field === 'email' && authMode === 'dev_fixture') {
       const trimmed = email.trim();
@@ -95,9 +153,9 @@ export function AuthClient() {
         return 'Display name must be 80 characters or fewer.';
       }
     }
-    if (field === 'identityToken' && authMode === 'oidc') {
+    if (field === 'identityToken' && authMode === 'oidc' && !oidcCallback) {
       if (identityToken.trim().length === 0) {
-        return 'Paste an OIDC identity token issued by your configured identity provider to continue in this build.';
+        return 'Use SSO above, or paste an OIDC identity token in the advanced section.';
       }
     }
     if (field === 'adultAttested' && !adultAttested) {
@@ -114,7 +172,9 @@ export function AuthClient() {
     const fields: Array<keyof FieldErrors> =
       authMode === 'dev_fixture'
         ? ['email', 'displayName', 'adultAttested', 'termsAccepted']
-        : ['identityToken', 'adultAttested', 'termsAccepted'];
+        : oidcCallback
+          ? ['adultAttested', 'termsAccepted']
+          : ['identityToken', 'adultAttested', 'termsAccepted'];
 
     for (const field of fields) {
       const message = validateField(field);
@@ -140,23 +200,35 @@ export function AuthClient() {
 
     setSubmitting(true);
     try {
-      let tokenToBootstrap: string;
-      if (authMode === 'dev_fixture') {
-        const trimmedName = displayName.trim();
-        const devToken = await requestDevToken({
-          email: email.trim(),
-          displayName: trimmedName.length > 0 ? trimmedName : undefined,
+      let bootstrap;
+      if (authMode === 'oidc' && oidcCallback) {
+        bootstrap = await exchangeOidcCode({
+          code: oidcCallback.code,
+          state: oidcCallback.state,
+          adultAttested: true,
+          termsAccepted: true,
+          termsVersion: CURRENT_TERMS_VERSION,
         });
-        tokenToBootstrap = devToken.identityToken;
+        setOidcCallback(null);
       } else {
-        tokenToBootstrap = identityToken.trim();
-      }
+        let tokenToBootstrap: string;
+        if (authMode === 'dev_fixture') {
+          const trimmedName = displayName.trim();
+          const devToken = await requestDevToken({
+            email: email.trim(),
+            displayName: trimmedName.length > 0 ? trimmedName : undefined,
+          });
+          tokenToBootstrap = devToken.identityToken;
+        } else {
+          tokenToBootstrap = identityToken.trim();
+        }
 
-      const bootstrap = await bootstrapSession({
-        identityToken: tokenToBootstrap,
-        adultAttested: true,
-        termsVersion: CURRENT_TERMS_VERSION,
-      });
+        bootstrap = await bootstrapSession({
+          identityToken: tokenToBootstrap,
+          adultAttested: true,
+          termsVersion: CURRENT_TERMS_VERSION,
+        });
+      }
 
       await queryClient.cancelQueries();
       queryClient.clear();
@@ -302,10 +374,9 @@ export function AuthClient() {
                         Managed OIDC authentication
                       </p>
                       <p className="mt-0.5 text-ink-muted">
-                        StudyOS does not collect or store passwords. Hosted OIDC
-                        redirect login is being wired for this deployment; paste
-                        an issued identity token below to bootstrap a session, or
-                        retry after provider configuration is enabled.
+                        StudyOS does not collect or store passwords. Sign in via
+                        your configured OIDC provider using Authorization Code +
+                        PKCE.
                       </p>
                     </div>
                   </div>
@@ -434,75 +505,125 @@ export function AuthClient() {
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <label
-                      htmlFor={tokenId}
-                      className="block text-[14px] leading-[20px] font-medium text-ink"
-                    >
-                      OIDC identity token <span className="text-err">*</span>
-                    </label>
-                    <p
-                      id={tokenHelpId}
-                      className="mt-1 text-[12px] leading-[16px] text-ink-muted"
-                    >
-                      Submitted directly over HTTPS to{' '}
-                      <span className="font-code text-ink">
-                        /api/v1/auth/bootstrap
-                      </span>{' '}
-                      and exchanged for an HTTP-only session cookie. Never stored
-                      in browser storage.
-                    </p>
-                    <textarea
-                      id={tokenId}
-                      name="identityToken"
-                      rows={4}
-                      autoComplete="off"
-                      spellCheck={false}
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      required
-                      value={identityToken}
-                      onChange={(event) => {
-                        setIdentityToken(event.target.value);
-                        if (errors.identityToken) {
-                          setErrors((prev) => ({
-                            ...prev,
-                            identityToken: undefined,
-                          }));
-                        }
-                      }}
-                      onBlur={() => {
-                        const msg = validateField('identityToken');
-                        setErrors((prev) => ({ ...prev, identityToken: msg }));
-                      }}
-                      aria-invalid={Boolean(errors.identityToken)}
-                      aria-describedby={
-                        errors.identityToken
-                          ? `${tokenHelpId} ${tokenErrorId}`
-                          : tokenHelpId
-                      }
-                      className="mt-1.5 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 font-code text-[12px] leading-[18px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                    />
-                    {errors.identityToken && (
-                      <p
-                        id={tokenErrorId}
-                        className="mt-1.5 text-[12px] leading-[16px] font-medium text-err"
+                  <div className="space-y-4">
+                    {oidcCallback ? (
+                      <div
+                        role="status"
+                        className="rounded-[var(--radius-sm)] border border-ok/45 bg-panel-alt p-3.5 text-[13px] leading-[19px] text-ink"
                       >
-                        {errors.identityToken}
-                      </p>
+                        <p className="font-semibold text-ok">
+                          Identity provider verification complete
+                        </p>
+                        <p className="mt-1 text-ink-muted">
+                          Confirm you are 18+ and accept the Terms below to
+                          finish signing in and create your session cookie.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="lg"
+                          loading={oidcStarting}
+                          onClick={() => {
+                            void handleStartOidc();
+                          }}
+                          className="w-full"
+                        >
+                          <KeyRound className="h-4 w-4" aria-hidden="true" />
+                          <span>Continue with SSO / Google / University</span>
+                        </Button>
+                        {oidcConfigMessage && (
+                          <div
+                            role="alert"
+                            className="rounded-[var(--radius-sm)] border border-warn/50 bg-panel-alt p-3.5 text-[13px] leading-[19px] text-ink"
+                          >
+                            <p className="font-semibold text-warn">
+                              OIDC provider not configured
+                            </p>
+                            <p className="mt-1 text-ink-muted">
+                              {oidcConfigMessage}
+                            </p>
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          variant="tertiary"
+                          size="sm"
+                          onClick={() => {
+                            void authModeQuery.refetch();
+                          }}
+                        >
+                          Re-check provider availability
+                        </Button>
+                      </div>
                     )}
-                    <div className="mt-2">
-                      <Button
-                        type="button"
-                        variant="tertiary"
-                        size="sm"
-                        onClick={() => {
-                          void authModeQuery.refetch();
-                        }}
-                      >
-                        Re-check provider availability
-                      </Button>
-                    </div>
+
+                    {!oidcCallback && (
+                      <details className="rounded-[var(--radius-sm)] border border-line bg-panel-alt p-3.5">
+                        <summary className="cursor-pointer text-[13px] font-medium text-ink">
+                          Advanced: paste ID token (testing only)
+                        </summary>
+                        <div className="mt-3">
+                          <label
+                            htmlFor={tokenId}
+                            className="block text-[13px] leading-[18px] font-medium text-ink"
+                          >
+                            OIDC identity token
+                          </label>
+                          <p
+                            id={tokenHelpId}
+                            className="mt-1 text-[12px] leading-[16px] text-ink-muted"
+                          >
+                            Submitted directly over HTTPS to{' '}
+                            <span className="font-code text-ink">
+                              /api/v1/auth/bootstrap
+                            </span>{' '}
+                            and exchanged for an HTTP-only session cookie. Never
+                            stored in browser storage.
+                          </p>
+                          <textarea
+                            id={tokenId}
+                            name="identityToken"
+                            rows={4}
+                            autoComplete="off"
+                            spellCheck={false}
+                            autoCorrect="off"
+                            autoCapitalize="off"
+                            value={identityToken}
+                            onChange={(event) => {
+                              setIdentityToken(event.target.value);
+                              if (errors.identityToken) {
+                                setErrors((prev) => ({
+                                  ...prev,
+                                  identityToken: undefined,
+                                }));
+                              }
+                            }}
+                            onBlur={() => {
+                              const msg = validateField('identityToken');
+                              setErrors((prev) => ({ ...prev, identityToken: msg }));
+                            }}
+                            aria-invalid={Boolean(errors.identityToken)}
+                            aria-describedby={
+                              errors.identityToken
+                                ? `${tokenHelpId} ${tokenErrorId}`
+                                : tokenHelpId
+                            }
+                            className="mt-1.5 w-full rounded-[var(--radius-sm)] border border-line bg-canvas px-3 py-2 font-code text-[12px] leading-[18px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                          />
+                          {errors.identityToken && (
+                            <p
+                              id={tokenErrorId}
+                              className="mt-1.5 text-[12px] leading-[16px] font-medium text-err"
+                            >
+                              {errors.identityToken}
+                            </p>
+                          )}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 )}
 
@@ -618,7 +739,7 @@ export function AuthClient() {
 
                 <Button
                   type="submit"
-                  variant="primary"
+                  variant={authMode === 'oidc' && !oidcCallback ? 'secondary' : 'primary'}
                   size="lg"
                   loading={submitting}
                   className="w-full"
@@ -626,7 +747,9 @@ export function AuthClient() {
                   <span>
                     {authMode === 'dev_fixture'
                       ? 'Continue to StudyOS'
-                      : 'Verify token and continue'}
+                      : oidcCallback
+                        ? 'Complete SSO sign-in'
+                        : 'Verify pasted token and continue'}
                   </span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Button>
