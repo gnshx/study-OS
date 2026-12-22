@@ -47,6 +47,8 @@ import { FocusController } from './focus/focus.controller.js';
 import { FocusService } from './focus/focus.service.js';
 import { HealthController } from './health/health.controller.js';
 import { JobsController } from './jobs/jobs.controller.js';
+import { LearnGraphController } from './learngraph/learngraph.controller.js';
+import { LearnGraphService } from './learngraph/learngraph.service.js';
 import { LibraryController, NotesController } from './library/library.controller.js';
 import { LibraryService } from './library/library.service.js';
 import { type StorageAdapter, StorageService } from './library/storage.service.js';
@@ -61,7 +63,11 @@ import { MissionsService } from './missions/missions.service.js';
 import { PlannerController } from './planner/planner.controller.js';
 import { PlannerService } from './planner/planner.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
+import { RadarController, SkillsController } from './radar/radar.controller.js';
+import { RadarService } from './radar/radar.service.js';
 import { WsGatewayService } from './realtime/ws-gateway.js';
+import { ResearchController } from './research/research.controller.js';
+import { ResearchService } from './research/research.service.js';
 import {
   AdminModerationController,
   AppealsController,
@@ -73,6 +79,8 @@ import { SafetyService } from './safety/safety.service.js';
 import { TelemetryService } from './safety/telemetry.service.js';
 import { SpacesController } from './spaces/spaces.controller.js';
 import { SpacesService } from './spaces/spaces.service.js';
+import { ArtifactsController, NotebookArtifactsController } from './studio/studio.controller.js';
+import { StudioService } from './studio/studio.service.js';
 import { TopicsController } from './topics/topics.controller.js';
 
 export interface AppModuleOptions {
@@ -214,6 +222,12 @@ export class AppModule {
         MessagesController,
         NotificationsController,
         JobsController,
+        RadarController,
+        SkillsController,
+        NotebookArtifactsController,
+        ArtifactsController,
+        ResearchController,
+        LearnGraphController,
         ReportsController,
         AdminModerationController,
         AppealsController,
@@ -243,6 +257,10 @@ export class AppModule {
         TelemetryService,
         SafetyService,
         IdempotencyService,
+        RadarService,
+        StudioService,
+        ResearchService,
+        LearnGraphService,
         RedisHealthLifecycle,
         HttpExceptionFilter,
         { provide: APP_FILTER, useExisting: HttpExceptionFilter },

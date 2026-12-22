@@ -176,6 +176,20 @@ class SlowTestAiWorker implements AiWorkerClientLike {
       ...verified,
     };
   }
+
+  public async generateStudioArtifact(input: {
+    kind: 'summary' | 'flashcards' | 'quiz' | 'mind_map' | 'study_guide';
+    title: string;
+    authorizedChunks: AuthorizedChunkInput[];
+  }) {
+    return {
+      provider: 'local' as const,
+      modelId: 'studio-local-v1',
+      kind: input.kind,
+      status: 'ok',
+      content: { title: input.title, chunkCount: input.authorizedChunks.length },
+    };
+  }
 }
 
 describe('Hardening unit tests', () => {

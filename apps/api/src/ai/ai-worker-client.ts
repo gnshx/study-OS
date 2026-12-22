@@ -91,6 +91,30 @@ export const GenerateAnswerResponseSchema = z.object({
 });
 export type GenerateAnswerResponse = z.infer<typeof GenerateAnswerResponseSchema>;
 
+export const StudioKindSchema = z.enum([
+  'summary',
+  'flashcards',
+  'quiz',
+  'mind_map',
+  'study_guide',
+]);
+export type StudioKind = z.infer<typeof StudioKindSchema>;
+
+export interface GenerateStudioArtifactInput {
+  kind: StudioKind;
+  title: string;
+  authorizedChunks: AuthorizedChunkInput[];
+}
+
+export const GenerateStudioArtifactResponseSchema = z.object({
+  provider: z.enum(['local', 'openai_compat']),
+  modelId: z.string().min(1).max(128),
+  kind: StudioKindSchema,
+  status: z.string().min(1).max(64),
+  content: z.record(z.string(), z.unknown()),
+});
+export type GenerateStudioArtifactResponse = z.infer<typeof GenerateStudioArtifactResponseSchema>;
+
 const WorkerErrorEnvelopeSchema = z.object({
   error: z.object({
     code: z.string().min(1).max(64),
@@ -122,6 +146,9 @@ export interface AiWorkerClientLike {
     authorizedChunks: AuthorizedChunkInput[],
   ): Promise<VerifyAnswerResponse>;
   generateAnswer(input: GenerateAnswerInput): Promise<GenerateAnswerResponse>;
+  generateStudioArtifact(
+    input: GenerateStudioArtifactInput,
+  ): Promise<GenerateStudioArtifactResponse>;
 }
 
 @Injectable()
@@ -252,6 +279,31 @@ export class AiWorkerClient implements AiWorkerClientLike {
         issueCount: parsed.error.issues.length,
       });
       throw new AppError(503, 'SERVICE_UNAVAILABLE', 'AI worker service is unavailable');
+    }
+
+    return parsed.data;
+  }
+
+  public async generateStudioArtifact(
+    input: GenerateStudioArtifactInput,
+  ): Promise<GenerateStudioArtifactResponse> {
+    const response = await this.postJson('/internal/v1/generate-studio', {
+      kind: input.kind,
+      title: input.title,
+      authorizedChunks: input.authorizedChunks,
+    });
+
+    if (!response.ok) {
+      this.logger.warn('ai_worker_studio_unavailable', { status: response.status });
+      throw new AppError(502, 'SERVICE_UNAVAILABLE', 'AI worker studio generation failed');
+    }
+
+    const parsed = GenerateStudioArtifactResponseSchema.safeParse(response.body);
+    if (!parsed.success) {
+      this.logger.warn('ai_worker_studio_invalid_response', {
+        issueCount: parsed.error.issues.length,
+      });
+      throw new AppError(502, 'SERVICE_UNAVAILABLE', 'AI worker returned invalid studio payload');
     }
 
     return parsed.data;

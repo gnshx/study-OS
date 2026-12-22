@@ -152,6 +152,7 @@ describe('Phase 11 & 13 remediation tests', () => {
       })),
       verifyAnswer: vi.fn(),
       generateAnswer,
+      generateStudioArtifact: vi.fn(),
     };
 
     const telemetry = {
@@ -193,6 +194,7 @@ describe('Phase 11 & 13 remediation tests', () => {
       generateAnswer: vi.fn(async () => {
         throw new Error('Worker timeout');
       }),
+      generateStudioArtifact: vi.fn(),
     };
     const telemetry = {
       recordEvent: vi.fn(async () => ({ accepted: true })),

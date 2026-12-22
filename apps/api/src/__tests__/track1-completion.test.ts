@@ -84,6 +84,18 @@ class StubAiWorker implements AiWorkerClientLike {
       supportRatio: 0,
     };
   }
+  public async generateStudioArtifact(input: {
+    kind: 'summary' | 'flashcards' | 'quiz' | 'mind_map' | 'study_guide';
+    title: string;
+  }) {
+    return {
+      provider: 'local' as const,
+      modelId: 'studio-local-v1',
+      kind: input.kind,
+      status: 'insufficient_sources',
+      content: {},
+    };
+  }
 }
 
 function signRsaJwt(
