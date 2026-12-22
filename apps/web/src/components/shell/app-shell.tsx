@@ -6,11 +6,14 @@ import {
   BookOpen,
   Calendar,
   Compass,
+  FlaskConical,
   Home,
   Library,
   LogOut,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   Search,
   Settings,
   Sparkles,
@@ -28,9 +31,12 @@ import { getInitials, logoutSession } from '@/lib/session';
 export type ShellNavKey =
   | 'home'
   | 'discover'
+  | 'radar'
   | 'spaces'
   | 'missions'
   | 'library'
+  | 'research'
+  | 'learngraph'
   | 'planner'
   | 'buddy'
   | 'settings';
@@ -53,6 +59,12 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
     icon: Compass,
   },
   {
+    key: 'radar',
+    label: 'Radar',
+    href: '/radar',
+    icon: Radio,
+  },
+  {
     key: 'spaces',
     label: 'Spaces',
     href: '/spaces',
@@ -69,6 +81,18 @@ const SIDEBAR_ITEMS: readonly NavItem[] = [
     label: 'Library',
     href: '/library',
     icon: Library,
+  },
+  {
+    key: 'research',
+    label: 'Research',
+    href: '/research',
+    icon: FlaskConical,
+  },
+  {
+    key: 'learngraph',
+    label: 'LearnGraph',
+    href: '/learngraph',
+    icon: Network,
   },
   {
     key: 'planner',
@@ -141,8 +165,14 @@ export function AppShell({
           pathname === '/connections' ||
           pathname.startsWith('/dm/')
         ? 'discover'
+        : pathname === '/radar'
+          ? 'radar'
         : pathname === '/spaces' || pathname.startsWith('/spaces/')
           ? 'spaces'
+          : pathname === '/research'
+            ? 'research'
+            : pathname === '/learngraph'
+              ? 'learngraph'
           : pathname === '/settings'
             ? 'settings'
         : pathname === '/missions' ||

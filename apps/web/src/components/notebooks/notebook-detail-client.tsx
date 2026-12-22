@@ -18,6 +18,7 @@ import {
   ResourceKindIcon,
   ResourceLifecycleBadge,
 } from '@/components/library/resource-badges';
+import { StudioPanel } from '@/components/notebooks/studio-panel';
 import { AppShell } from '@/components/shell/app-shell';
 import { AuthRequiredCard } from '@/components/shell/auth-required-card';
 import {
@@ -826,6 +827,13 @@ export function NotebookDetailClient({
                 </Card>
               </section>
             </div>
+
+            {notebook && (
+              <StudioPanel
+                notebookId={notebook.id}
+                notebookTitle={notebook.title}
+              />
+            )}
           </>
         )}
       </div>
