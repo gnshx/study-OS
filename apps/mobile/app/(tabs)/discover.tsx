@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { OfflineBanner } from '../../src/components/OfflineBanner';
-import { mobileApi, type DiscoverCandidate } from '../../src/lib/endpoints';
+import { type PublicProfileProjection, mobileApi } from '../../src/lib/endpoints';
 import { colors, spacing } from '../../src/theme';
 
 export default function DiscoverScreen(): React.ReactElement {
   const palette = useColorScheme() === 'dark' ? colors.dark : colors.light;
-  const [candidates, setCandidates] = useState<DiscoverCandidate[]>([]);
+  const [candidates, setCandidates] = useState<PublicProfileProjection[]>([]);
   const [offline, setOffline] = useState(false);
 
   useEffect(() => {
@@ -15,7 +15,7 @@ export default function DiscoverScreen(): React.ReactElement {
       .discoverPartners()
       .then((res) => {
         if (!active) return;
-        setCandidates(res.candidates);
+        setCandidates(res.data);
         setOffline(false);
       })
       .catch(() => {
@@ -34,20 +34,40 @@ export default function DiscoverScreen(): React.ReactElement {
         Matched by shared topics, goals, and overlapping study availability.
       </Text>
       {candidates.length === 0 ? (
-        <Text style={{ color: palette.textMuted }}>No matches right now. Update your topics in Settings.</Text>
+        <Text style={{ color: palette.textMuted }}>
+          No matches right now. Update your topics in Settings.
+        </Text>
       ) : (
-        candidates.map((c) => (
-          <View key={c.userId} style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <Text style={[styles.name, { color: palette.text }]}>{c.displayName}</Text>
-            {c.academicStage ? <Text style={{ color: palette.textMuted }}>{c.academicStage}</Text> : null}
-            <Text style={{ color: palette.accent, fontSize: 13 }}>{c.sharedTopics.join(' · ')}</Text>
-            {c.matchReasons.map((r) => (
-              <Text key={r} style={{ color: palette.textMuted, fontSize: 12 }}>
-                • {r}
+        candidates.map((c) => {
+          const metaParts = [c.declaredLevel, c.fieldOfStudy, c.universityLabel].filter(Boolean);
+          return (
+            <View
+              key={c.userId}
+              style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
+            >
+              <Text style={[styles.name, { color: palette.text }]}>{c.displayName}</Text>
+              {metaParts.length > 0 ? (
+                <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+                  {metaParts.join(' · ')}
+                </Text>
+              ) : null}
+              <Text style={{ color: palette.accent, fontSize: 12 }}>
+                {c.style.replace(/_/g, ' ')}
+                {c.hasScheduleOverlap ? ' · Schedule overlap' : ''}
               </Text>
-            ))}
-          </View>
-        ))
+              {c.discoverableGoals.length > 0 ? (
+                <Text style={{ color: palette.text, fontSize: 13 }}>
+                  Goals: {c.discoverableGoals.map((g) => g.title).join(', ')}
+                </Text>
+              ) : null}
+              {(c.matchReasons ?? []).map((r) => (
+                <Text key={r} style={{ color: palette.textMuted, fontSize: 12 }}>
+                  • {r}
+                </Text>
+              ))}
+            </View>
+          );
+        })
       )}
     </ScrollView>
   );

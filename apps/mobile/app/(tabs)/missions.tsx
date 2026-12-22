@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { OfflineBanner } from '../../src/components/OfflineBanner';
-import { mobileApi, type MissionSummary } from '../../src/lib/endpoints';
+import { type MissionSummary, mobileApi } from '../../src/lib/endpoints';
 import { colors, spacing } from '../../src/theme';
 
 export default function MissionsScreen(): React.ReactElement {
@@ -15,7 +15,7 @@ export default function MissionsScreen(): React.ReactElement {
       .listMissions()
       .then((res) => {
         if (!active) return;
-        setMissions(res.missions);
+        setMissions(res.data);
         setOffline(false);
       })
       .catch(() => {
@@ -34,11 +34,17 @@ export default function MissionsScreen(): React.ReactElement {
         <Text style={{ color: palette.textMuted }}>No missions created yet.</Text>
       ) : (
         missions.map((mission) => (
-          <View key={mission.id} style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+          <View
+            key={mission.id}
+            style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
             <Text style={[styles.name, { color: palette.text }]}>{mission.title}</Text>
             <Text style={{ color: palette.textMuted, fontSize: 12 }}>
               {mission.scope} · {mission.status}
-              {mission.targetDate ? ` · due ${mission.targetDate}` : ''}
+              {mission.totalRequiredTasks > 0
+                ? ` · ${mission.completedRequiredTasks}/${mission.totalRequiredTasks} tasks`
+                : ''}
+              {mission.dueAt ? ` · due ${mission.dueAt.slice(0, 10)}` : ''}
             </Text>
           </View>
         ))

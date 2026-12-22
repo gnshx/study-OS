@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { OfflineBanner } from '../../src/components/OfflineBanner';
-import { mobileApi, type SpaceSummary } from '../../src/lib/endpoints';
+import { type SpaceSummary, mobileApi } from '../../src/lib/endpoints';
 import { colors, spacing } from '../../src/theme';
 
 export default function SpacesScreen(): React.ReactElement {
@@ -12,10 +12,10 @@ export default function SpacesScreen(): React.ReactElement {
   useEffect(() => {
     let active = true;
     mobileApi
-      .listSpaces()
+      .listSpaces('mine')
       .then((res) => {
         if (!active) return;
-        setSpaces(res.spaces);
+        setSpaces(res.data);
         setOffline(false);
       })
       .catch(() => {
@@ -34,10 +34,17 @@ export default function SpacesScreen(): React.ReactElement {
         <Text style={{ color: palette.textMuted }}>No spaces joined yet.</Text>
       ) : (
         spaces.map((space) => (
-          <View key={space.id} style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <Text style={[styles.name, { color: palette.text }]}>{space.name}</Text>
-            <Text style={{ color: palette.textMuted, fontSize: 12 }}>{space.visibility}</Text>
-            {space.description ? <Text style={{ color: palette.textMuted }}>{space.description}</Text> : null}
+          <View
+            key={space.id}
+            style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <Text style={[styles.name, { color: palette.text }]}>{space.title}</Text>
+            <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+              {space.visibility} · {space.joinPolicy} · {space.memberCount} members
+            </Text>
+            {space.description ? (
+              <Text style={{ color: palette.textMuted }}>{space.description}</Text>
+            ) : null}
           </View>
         ))
       )}
