@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Site Paused - StudyOS FocusOS</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>Paused for your focus session</h1>
+      <p>
+        This site is on your opt-in FocusOS list. Take a breath, return to your task, or exit
+        immediately whenever you need to.
+      </p>
+
+      <div class="actions">
+        <button id="emergency-exit-btn" class="emergency" type="button">
+          Emergency Exit (Unblock All Now)
+        </button>
+        <a class="link-btn" href="options.html">Edit blocked domains</a>
+      </div>
+
+      <p id="exit-status" class="hint" aria-live="polite"></p>
+    </main>
+    <script src="blocked.js"></script>
+  </body>
+</html>

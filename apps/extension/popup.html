@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StudyOS FocusOS</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="popup">
+    <main class="card">
+      <h1>FocusOS Blocker</h1>
+      <p>Opt-in distraction blocking for your study block. You can exit immediately at any time.</p>
+
+      <div class="status-row">
+        <span id="status-badge" class="badge">Paused</span>
+        <span id="timer-display" aria-live="polite">--:--</span>
+      </div>
+
+      <label for="duration-input">Focus duration (minutes)</label>
+      <input id="duration-input" type="number" min="1" max="240" value="25" />
+
+      <div class="actions">
+        <button id="toggle-btn" class="primary" type="button">Start Focus Mode</button>
+        <button id="emergency-exit-btn" class="emergency" type="button">
+          Emergency Exit (Unblock Now)
+        </button>
+      </div>
+
+      <p id="domain-summary" class="hint"></p>
+      <p id="feedback" class="hint" aria-live="polite"></p>
+
+      <div class="footer-link">
+        <a href="options.html" target="_blank" rel="noopener noreferrer">
+          Edit blocked domains &amp; settings
+        </a>
+      </div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StudyOS FocusOS Settings</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>FocusOS Settings</h1>
+      <p>
+        Configure the domains blocked when Focus Mode is turned on. Blocking is strictly opt-in
+        and cleared instantly by Emergency Exit.
+      </p>
+
+      <label for="default-duration">Default duration (minutes)</label>
+      <input id="default-duration" type="number" min="1" max="240" value="25" />
+
+      <label for="blocked-domains">Blocked domains (one per line)</label>
+      <textarea
+        id="blocked-domains"
+        placeholder="instagram.com&#10;tiktok.com&#10;x.com&#10;reddit.com"
+      ></textarea>
+
+      <label for="api-origin">Optional StudyOS API origin (for future session sync)</label>
+      <input
+        id="api-origin"
+        type="url"
+        placeholder="https://api.studyos.example"
+        autocomplete="off"
+      />
+
+      <div class="actions">
+        <button id="save-btn" class="primary" type="button">Save Settings</button>
+        <button id="emergency-exit-btn" class="emergency" type="button">
+          Emergency Exit (Unblock Now)
+        </button>
+      </div>
+
+      <p id="status-msg" class="hint" aria-live="polite"></p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
