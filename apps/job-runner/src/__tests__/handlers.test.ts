@@ -285,7 +285,7 @@ describe('handleIngestJob', () => {
 });
 
 describe('handleAiAnswerJob', () => {
-  it('runs hybrid retrieval, verifies answer via worker, persists citations, and settles usage_ledger', async () => {
+  it('runs hybrid retrieval, calls worker generateAnswer, persists dynamic modelId/citations, and settles usage_ledger', async () => {
     const { pool, calls } = makePool((sql) => {
       if (sql.includes('FROM ai_threads')) {
         return makeResult({
@@ -325,7 +325,10 @@ describe('handleAiAnswerJob', () => {
       return makeResult({ rowCount: 1 });
     });
 
-    const verifyAnswer = vi.fn().mockResolvedValue({
+    const generateAnswer = vi.fn().mockResolvedValue({
+      provider: 'openai_compat',
+      modelId: 'gpt-4o-mini-2026-01',
+      promptVersion: 'v2-grounded',
       status: 'grounded',
       answer: 'Gradient descent updates weights opposite the gradient vector. [1]',
       citations: [
@@ -352,7 +355,7 @@ describe('handleAiAnswerJob', () => {
           dim: 384,
           vectors: [[0.2, 0.4]],
         }),
-        verifyAnswer,
+        generateAnswer,
       } as unknown as AiWorkerClient,
       workerId: 'worker-test',
       leaseSeconds: 60,
@@ -366,10 +369,116 @@ describe('handleAiAnswerJob', () => {
 
     await handleAiAnswerJob(deps, claimed, () => false);
 
-    expect(verifyAnswer).toHaveBeenCalledOnce();
-    expect(calls.some((c) => c.sql.includes('INSERT INTO ai_messages'))).toBe(true);
+    expect(generateAnswer).toHaveBeenCalledOnce();
+    expect(generateAnswer).toHaveBeenCalledWith({
+      question: 'How does gradient descent update weights?',
+      authorizedChunks: [
+        expect.objectContaining({
+          chunkId: CHUNK_ID,
+          resourceId: RESOURCE_ID,
+          versionId: VERSION_ID,
+        }),
+      ],
+    });
+    const insertMsgCall = calls.find((c) => c.sql.includes('INSERT INTO ai_messages'));
+    expect(insertMsgCall).toBeDefined();
+    expect(insertMsgCall?.params).toEqual([
+      THREAD_ID,
+      'Gradient descent updates weights opposite the gradient vector. [1]',
+      'grounded',
+      'gpt-4o-mini-2026-01',
+      'v2-grounded',
+      JOB_ID,
+    ]);
     expect(calls.some((c) => c.sql.includes('INSERT INTO ai_citations'))).toBe(true);
     expect(calls.some((c) => c.sql.includes("SET status = 'settled'"))).toBe(true);
+  });
+
+  it('abstains fail-closed if worker cites an unauthorized chunkId', async () => {
+    const { pool, calls } = makePool((sql) => {
+      if (sql.includes('FROM ai_threads')) {
+        return makeResult({
+          rows: [{ id: THREAD_ID, owner_id: USER_ID, notebook_id: NOTEBOOK_ID, purpose: 'qa' }],
+          rowCount: 1,
+        });
+      }
+      if (sql.includes('FROM notebook_resources')) {
+        return makeResult({ rows: [{ version_id: VERSION_ID }], rowCount: 1 });
+      }
+      if (sql.includes('FROM resource_chunks')) {
+        return makeResult({
+          rows: [
+            {
+              chunk_id: CHUNK_ID,
+              resource_id: RESOURCE_ID,
+              version_id: VERSION_ID,
+              page_start: 1,
+              page_end: 1,
+              heading: null,
+              text: 'Authorized source chunk.',
+              chunk_index: 0,
+            },
+          ],
+          rowCount: 1,
+        });
+      }
+      if (sql.includes("SET state = 'succeeded'")) {
+        return makeResult({ rowCount: 1 });
+      }
+      if (sql.includes('SELECT id FROM ai_messages WHERE job_id')) {
+        return makeResult({ rows: [], rowCount: 0 });
+      }
+      if (sql.includes('INSERT INTO ai_messages')) {
+        return makeResult({ rows: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }], rowCount: 1 });
+      }
+      return makeResult({ rowCount: 1 });
+    });
+
+    const deps: JobHandlerDeps = {
+      pool,
+      aiWorkerClient: {
+        embed: vi.fn().mockResolvedValue({
+          modelId: 'det-hash-384-v1',
+          dim: 384,
+          vectors: [[0.1, 0.2]],
+        }),
+        generateAnswer: vi.fn().mockResolvedValue({
+          provider: 'openai_compat',
+          modelId: 'custom-model-x',
+          status: 'grounded',
+          answer: 'Unverified claim [1]',
+          citations: [
+            {
+              ordinal: 1,
+              resourceId: RESOURCE_ID,
+              versionId: VERSION_ID,
+              chunkId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+              pageStart: 1,
+              pageEnd: 1,
+              excerpt: 'Unauthorized chunk',
+              excerptHash: 'd'.repeat(64),
+            },
+          ],
+          reason: 'VERIFIED',
+          supportRatio: 1,
+        }),
+      } as unknown as AiWorkerClient,
+      workerId: 'worker-test',
+      leaseSeconds: 60,
+      logger: silentLogger(),
+    };
+
+    await handleAiAnswerJob(
+      deps,
+      makeClaimedJob({ type: 'ai_answer', input_refs: { threadId: THREAD_ID, question: 'Test?' } }),
+      () => false,
+    );
+
+    const insertMsgCall = calls.find((c) => c.sql.includes('INSERT INTO ai_messages'));
+    expect(insertMsgCall?.params?.[2]).toBe('abstained');
+    expect(insertMsgCall?.params?.[3]).toBe('custom-model-x');
+    expect(insertMsgCall?.params?.[4]).toBe('v1');
+    expect(calls.some((c) => c.sql.includes('INSERT INTO ai_citations'))).toBe(false);
   });
 
   it('releases reserved usage_ledger when ai_answer fails permanently', async () => {

@@ -90,6 +90,23 @@ export interface VerifyAnswerOutput {
   supportRatio: number;
 }
 
+export interface GenerateAnswerInput {
+  question: string;
+  authorizedChunks: AuthorizedChunkInput[];
+  minSupportRatio?: number;
+}
+
+export interface GenerateAnswerOutput {
+  provider: 'local' | 'openai_compat';
+  modelId: string;
+  promptVersion?: string;
+  status: 'grounded' | 'abstained';
+  answer: string;
+  citations: VerifiedCitation[];
+  reason: string;
+  supportRatio: number;
+}
+
 export class AiWorkerClientError extends Error {
   public readonly status: number | null;
   public readonly code: string;
@@ -195,6 +212,13 @@ export class AiWorkerClient {
 
   public async verifyAnswer(input: VerifyAnswerInput): Promise<VerifyAnswerOutput> {
     return this.request<VerifyAnswerOutput>('POST', '/internal/v1/verify-answer', {
+      authenticated: true,
+      body: input,
+    });
+  }
+
+  public async generateAnswer(input: GenerateAnswerInput): Promise<GenerateAnswerOutput> {
+    return this.request<GenerateAnswerOutput>('POST', '/internal/v1/generate-answer', {
       authenticated: true,
       body: input,
     });

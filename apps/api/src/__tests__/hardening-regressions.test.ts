@@ -148,6 +148,34 @@ class SlowTestAiWorker implements AiWorkerClientLike {
       supportRatio: 1,
     };
   }
+
+  public async generateAnswer(input: {
+    question: string;
+    authorizedChunks: AuthorizedChunkInput[];
+  }) {
+    const draft = buildExtractiveAnswer(
+      input.question,
+      input.authorizedChunks.map((c, idx) => ({
+        ...c,
+        heading: c.heading ?? null,
+        chunkIndex: idx,
+        rrfScore: 1 / (60 + idx + 1),
+        lexicalRank: idx + 1,
+        vectorRank: idx + 1,
+      })),
+    );
+    const verified = await this.verifyAnswer(
+      draft.rawStatus,
+      draft.answerText,
+      draft.citedChunkIds,
+      input.authorizedChunks,
+    );
+    return {
+      provider: 'local' as const,
+      modelId: 'extractive-local-v1',
+      ...verified,
+    };
+  }
 }
 
 describe('Hardening unit tests', () => {

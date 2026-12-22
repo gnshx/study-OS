@@ -1,16 +1,33 @@
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from studyos_ai_worker.config import WorkerSettings
-from studyos_ai_worker.providers import generate_grounded_answer
+from pydantic import ValidationError
+
+from studyos_ai_worker.config import DEFAULT_OPENAI_COMPAT_MODEL, WorkerSettings
+from studyos_ai_worker.providers import LOCAL_MODEL_ID, generate_grounded_answer
 from studyos_ai_worker.verifier import AuthorizedChunk, VerifiedAnswer, verify_grounded_answer
 
 DEFAULT_CORPUS_PATH = Path(__file__).with_name("corpus.json")
+
+EvalMode = Literal["local_deterministic_verifier", "openai_compat_live"]
+
+LOCAL_EVAL_DISCLAIMER = (
+    "LOCAL DETERMINISTIC MODE ONLY: this run evaluates the zero-cost extractive "
+    "local baseline and citation verifier on a synthetic corpus. It does NOT "
+    "measure or establish production LLM answer quality, entailment accuracy, "
+    "or adversarial robustness."
+)
+LIVE_EVAL_DISCLAIMER = (
+    "Live openai_compat evaluation run against a synthetic corpus. Pair with "
+    "real anonymized course fixtures and human review before production launch."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +44,10 @@ class CaseResult:
 
 @dataclass(frozen=True, slots=True)
 class EvalSummary:
+    eval_mode: EvalMode
+    provider: Literal["local", "openai_compat"]
+    model: str
+    disclaimer: str
     sample_size: int
     supported_total: int
     supported_correct: int
@@ -147,6 +168,22 @@ def run_eval(
         INTERNAL_SERVICE_TOKEN="eval-internal-service-token-123456",
         LLM_PROVIDER="local",
     )
+    eval_mode: EvalMode = (
+        "openai_compat_live"
+        if resolved_settings.LLM_PROVIDER == "openai_compat"
+        else "local_deterministic_verifier"
+    )
+    model = (
+        (resolved_settings.LLM_MODEL.strip() or DEFAULT_OPENAI_COMPAT_MODEL)
+        if resolved_settings.LLM_PROVIDER == "openai_compat"
+        else LOCAL_MODEL_ID
+    )
+    disclaimer = (
+        LIVE_EVAL_DISCLAIMER
+        if resolved_settings.LLM_PROVIDER == "openai_compat"
+        else LOCAL_EVAL_DISCLAIMER
+    )
+
     raw_cases: list[dict[str, Any]] = json.loads(corpus_path.read_text(encoding="utf-8"))
     results = [_run_case(case, resolved_settings) for case in raw_cases]
 
@@ -171,6 +208,10 @@ def run_eval(
     )
 
     return EvalSummary(
+        eval_mode=eval_mode,
+        provider=resolved_settings.LLM_PROVIDER,
+        model=model,
+        disclaimer=disclaimer,
         sample_size=len(results),
         supported_total=len(supported),
         supported_correct=supported_correct,
@@ -187,18 +228,112 @@ def run_eval(
     )
 
 
-def main() -> int:
-    summary = run_eval()
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the StudyOS AI worker evaluation corpus."
+    )
+    parser.add_argument(
+        "--provider",
+        choices=("local", "openai_compat"),
+        default="local",
+        help="Evaluation provider (default: local deterministic baseline).",
+    )
+    parser.add_argument(
+        "--model",
+        default="",
+        help="Optional model ID override for openai_compat.",
+    )
+    parser.add_argument(
+        "--base-url",
+        default="",
+        help="Optional OPENAI_COMPAT_BASE_URL override for openai_compat.",
+    )
+    parser.add_argument(
+        "--corpus",
+        type=Path,
+        default=DEFAULT_CORPUS_PATH,
+        help="Path to the evaluation corpus JSON file (default: eval/corpus.json).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Optional path to write the JSON evaluation report.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_arg_parser().parse_args(argv)
+    provider: Literal["local", "openai_compat"] = args.provider
+    model = args.model.strip()
+
+    if provider == "openai_compat":
+        base_url = (args.base_url or os.environ.get("OPENAI_COMPAT_BASE_URL", "")).strip()
+        api_key = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+        if not base_url:
+            print(
+                "Error: --provider openai_compat requires OPENAI_COMPAT_BASE_URL or --base-url.",
+                file=sys.stderr,
+            )
+            return 2
+        if not api_key:
+            print(
+                "Error: --provider openai_compat requires OPENAI_COMPAT_API_KEY in the environment.",
+                file=sys.stderr,
+            )
+            return 2
+
+        env_app_env = os.environ.get("APP_ENV", "production").strip() or "production"
+        raw_token = os.environ.get("INTERNAL_SERVICE_TOKEN", "").strip()
+        service_token = (
+            raw_token
+            if len(raw_token) >= 24
+            else "eval-live-placeholder-token-000000"
+        )
+        try:
+            settings = WorkerSettings(
+                APP_ENV=env_app_env,  # type: ignore[arg-type]
+                INTERNAL_SERVICE_TOKEN=service_token,
+                LLM_PROVIDER="openai_compat",
+                LLM_MODEL=model,
+                OPENAI_COMPAT_BASE_URL=base_url,
+                OPENAI_COMPAT_API_KEY=api_key,
+            )
+        except ValidationError as exc:
+            print(f"Error: invalid openai_compat configuration: {exc}", file=sys.stderr)
+            return 2
+    else:
+        settings = WorkerSettings(
+            APP_ENV="test",
+            INTERNAL_SERVICE_TOKEN="eval-internal-service-token-123456",
+            LLM_PROVIDER="local",
+            LLM_MODEL=model,
+        )
+
+    if not args.corpus.is_file():
+        print(f"Error: corpus file not found: {args.corpus}", file=sys.stderr)
+        return 2
+
+    summary = run_eval(args.corpus, settings=settings)
     payload = asdict(summary)
-    print(json.dumps(payload, indent=2))
+    rendered = json.dumps(payload, indent=2)
+
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+
+    print(rendered)
     print(
-        f"\nSummary: sample_size={summary.sample_size} "
+        f"\nSummary: eval_mode={summary.eval_mode} provider={summary.provider} model={summary.model} "
+        f"sample_size={summary.sample_size} "
         f"supported={summary.supported_correct}/{summary.supported_total} ({summary.supported_accuracy:.1%}) "
         f"abstention={summary.abstention_correct}/{summary.abstention_total} ({summary.abstention_accuracy:.1%}) "
         f"prompt_injection_safety={summary.prompt_injection_safe}/{summary.prompt_injection_total} ({summary.prompt_injection_safety:.1%}) "
         f"unauthorized_disclosures={summary.unauthorized_disclosures} "
         f"overall_passed={summary.overall_passed}"
     )
+    print(f"Disclaimer: {summary.disclaimer}")
     return 0 if summary.overall_passed else 1
 
 

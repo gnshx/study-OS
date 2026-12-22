@@ -21,7 +21,6 @@ import { type AiWorkerClientLike, EXPECTED_EMBEDDING_DIM } from './ai-worker-cli
 import { TelemetryService } from '../safety/telemetry.service.js';
 import {
   ABSTENTION_MESSAGE,
-  buildExtractiveAnswer,
   computeSha256Hex,
   countWords,
   extractContentTokens,
@@ -682,6 +681,8 @@ export class AiService {
       let finalCitations: Citation[] = [];
       let citationHashes = new Map<string, string>();
       let inputTokens = countWords(input.content);
+      let recordedModelId = AI_ANSWER_MODEL_ID;
+      let recordedPromptVersion = AI_ANSWER_PROMPT_VERSION;
 
       if (allowedVersionIds.length > 0) {
         const embedded = await this.aiWorkerClient.embed([input.content]);
@@ -750,55 +751,66 @@ export class AiService {
           inputTokens += countWords(chunk.text);
         }
 
-        const draft = buildExtractiveAnswer(input.content, fused);
-        const verified = await this.aiWorkerClient.verifyAnswer(
-          draft.rawStatus,
-          draft.answerText,
-          draft.citedChunkIds,
-          fused.map((chunk) => ({
-            chunkId: chunk.chunkId,
-            resourceId: chunk.resourceId,
-            versionId: chunk.versionId,
-            pageStart: chunk.pageStart ?? 1,
-            pageEnd: chunk.pageEnd ?? chunk.pageStart ?? 1,
-            text: chunk.text,
-            heading: chunk.heading,
-          })),
-        );
-
-        // Defense in depth: reconstruct citation excerpts strictly from Postgres chunks.
-        if (verified.status === 'grounded' && verified.citations.length > 0) {
-          const answerTokens = extractContentTokens(verified.answer);
-          const rebuilt: Citation[] = [];
-          const hashes = new Map<string, string>();
-          let allAuthorized = true;
-
-          for (let i = 0; i < verified.citations.length; i += 1) {
-            const cit = verified.citations[i]!;
-            const dbChunk = authorizedById.get(cit.chunkId);
-            if (!dbChunk || dbChunk.versionId !== cit.versionId || dbChunk.resourceId !== cit.resourceId) {
-              allAuthorized = false;
-              break;
-            }
-            const excerpt = reconstructExcerpt(dbChunk.text, answerTokens, MAX_EXCERPT_CHARS);
-            const excerptHash = computeSha256Hex(excerpt);
-            rebuilt.push({
-              ordinal: i + 1,
-              resourceId: dbChunk.resourceId,
-              versionId: dbChunk.versionId,
-              chunkId: dbChunk.chunkId,
-              pageStart: dbChunk.pageStart,
-              pageEnd: dbChunk.pageEnd,
-              excerpt,
+        if (fused.length > 0) {
+          try {
+            const generated = await this.aiWorkerClient.generateAnswer({
+              question: input.content,
+              authorizedChunks: fused.map((chunk) => ({
+                chunkId: chunk.chunkId,
+                resourceId: chunk.resourceId,
+                versionId: chunk.versionId,
+                pageStart: chunk.pageStart ?? 1,
+                pageEnd: chunk.pageEnd ?? chunk.pageStart ?? 1,
+                text: chunk.text,
+                heading: chunk.heading,
+              })),
             });
-            hashes.set(dbChunk.chunkId, excerptHash);
-          }
 
-          if (allAuthorized && rebuilt.length > 0) {
-            finalStatus = 'grounded';
-            finalAnswer = verified.answer;
-            finalCitations = rebuilt;
-            citationHashes = hashes;
+            recordedModelId = generated.modelId.slice(0, 128);
+            recordedPromptVersion =
+              generated.provider === 'openai_compat' ? 'openai-compat-v1' : AI_ANSWER_PROMPT_VERSION;
+
+            // Defense in depth: reconstruct citation excerpts strictly from Postgres chunks.
+            if (generated.status === 'grounded' && generated.citations.length > 0) {
+              const answerTokens = extractContentTokens(generated.answer);
+              const rebuilt: Citation[] = [];
+              const hashes = new Map<string, string>();
+              let allAuthorized = true;
+
+              for (let i = 0; i < generated.citations.length; i += 1) {
+                const cit = generated.citations[i]!;
+                const dbChunk = authorizedById.get(cit.chunkId);
+                if (!dbChunk || dbChunk.versionId !== cit.versionId || dbChunk.resourceId !== cit.resourceId) {
+                  allAuthorized = false;
+                  break;
+                }
+                const excerpt = reconstructExcerpt(dbChunk.text, answerTokens, MAX_EXCERPT_CHARS);
+                const excerptHash = computeSha256Hex(excerpt);
+                rebuilt.push({
+                  ordinal: i + 1,
+                  resourceId: dbChunk.resourceId,
+                  versionId: dbChunk.versionId,
+                  chunkId: dbChunk.chunkId,
+                  pageStart: dbChunk.pageStart,
+                  pageEnd: dbChunk.pageEnd,
+                  excerpt,
+                });
+                hashes.set(dbChunk.chunkId, excerptHash);
+              }
+
+              if (allAuthorized && rebuilt.length > 0) {
+                finalStatus = 'grounded';
+                finalAnswer = generated.answer;
+                finalCitations = rebuilt;
+                citationHashes = hashes;
+              }
+            }
+          } catch {
+            // Fail closed to abstention if the AI worker generation call fails or times out.
+            finalStatus = 'abstained';
+            finalAnswer = ABSTENTION_MESSAGE;
+            finalCitations = [];
+            citationHashes = new Map<string, string>();
           }
         }
       }
@@ -831,8 +843,8 @@ export class AiService {
             threadId,
             validated.answer,
             validated.status,
-            AI_ANSWER_MODEL_ID,
-            AI_ANSWER_PROMPT_VERSION,
+            recordedModelId,
+            recordedPromptVersion,
             reservation.jobId,
             assistantTimeIso,
           ],
@@ -886,7 +898,7 @@ export class AiService {
         ...validated,
         messageId: assistantMessageId,
         jobId: reservation.jobId,
-        modelId: AI_ANSWER_MODEL_ID,
+        modelId: recordedModelId,
         remainingDailyQueries: reservation.remainingDailyQueries,
       };
     } catch (error) {

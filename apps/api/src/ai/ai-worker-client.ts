@@ -74,6 +74,23 @@ export const VerifyAnswerResponseSchema = z.object({
 });
 export type VerifyAnswerResponse = z.infer<typeof VerifyAnswerResponseSchema>;
 
+export interface GenerateAnswerInput {
+  question: string;
+  authorizedChunks: AuthorizedChunkInput[];
+  minSupportRatio?: number;
+}
+
+export const GenerateAnswerResponseSchema = z.object({
+  provider: z.enum(['local', 'openai_compat']),
+  modelId: z.string().min(1).max(128),
+  status: z.enum(['grounded', 'abstained']),
+  answer: z.string(),
+  citations: z.array(VerifyCitationSchema),
+  reason: z.string(),
+  supportRatio: z.number().finite(),
+});
+export type GenerateAnswerResponse = z.infer<typeof GenerateAnswerResponseSchema>;
+
 const WorkerErrorEnvelopeSchema = z.object({
   error: z.object({
     code: z.string().min(1).max(64),
@@ -104,6 +121,7 @@ export interface AiWorkerClientLike {
     citedChunkIds: string[],
     authorizedChunks: AuthorizedChunkInput[],
   ): Promise<VerifyAnswerResponse>;
+  generateAnswer(input: GenerateAnswerInput): Promise<GenerateAnswerResponse>;
 }
 
 @Injectable()
@@ -204,6 +222,33 @@ export class AiWorkerClient implements AiWorkerClientLike {
     const parsed = VerifyAnswerResponseSchema.safeParse(response.body);
     if (!parsed.success) {
       this.logger.warn('ai_worker_verify_invalid_response', {
+        issueCount: parsed.error.issues.length,
+      });
+      throw new AppError(503, 'SERVICE_UNAVAILABLE', 'AI worker service is unavailable');
+    }
+
+    return parsed.data;
+  }
+
+  public async generateAnswer(input: GenerateAnswerInput): Promise<GenerateAnswerResponse> {
+    const body: Record<string, unknown> = {
+      question: input.question,
+      authorizedChunks: input.authorizedChunks,
+    };
+    if (input.minSupportRatio !== undefined) {
+      body.minSupportRatio = input.minSupportRatio;
+    }
+
+    const response = await this.postJson('/internal/v1/generate-answer', body);
+
+    if (!response.ok) {
+      this.logger.warn('ai_worker_generate_unavailable', { status: response.status });
+      throw new AppError(503, 'SERVICE_UNAVAILABLE', 'AI worker service is unavailable');
+    }
+
+    const parsed = GenerateAnswerResponseSchema.safeParse(response.body);
+    if (!parsed.success) {
+      this.logger.warn('ai_worker_generate_invalid_response', {
         issueCount: parsed.error.issues.length,
       });
       throw new AppError(503, 'SERVICE_UNAVAILABLE', 'AI worker service is unavailable');

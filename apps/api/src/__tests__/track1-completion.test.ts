@@ -73,6 +73,17 @@ class StubAiWorker implements AiWorkerClientLike {
   public async verifyAnswer(_rawStatus: 'grounded' | 'abstained', answerText: string) {
     return { status: 'abstained' as const, answer: answerText, citations: [], reason: 'no_sources', supportRatio: 0 };
   }
+  public async generateAnswer() {
+    return {
+      provider: 'local' as const,
+      modelId: 'extractive-local-v1',
+      status: 'abstained' as const,
+      answer: 'No sources available',
+      citations: [],
+      reason: 'no_sources',
+      supportRatio: 0,
+    };
+  }
 }
 
 function signRsaJwt(

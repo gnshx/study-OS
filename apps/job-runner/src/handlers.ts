@@ -28,22 +28,8 @@ const MAX_CONTEXT_CHUNKS = 6;
 const MAX_CONTEXT_WORD_BUDGET = 6000;
 const ABSTENTION_MESSAGE =
   "I don't have enough verified evidence in the selected sources to answer that question.";
-const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-const ANGLE_BRACKETS_RE = /[<>]/g;
-const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+|\n+/;
-const TOKEN_RE = /[\p{L}\p{N}]+/gu;
-const STOPWORDS = new Set([
-  'a', 'about', 'after', 'all', 'also', 'an', 'and', 'any', 'are', 'as', 'at',
-  'be', 'because', 'been', 'before', 'being', 'between', 'both', 'but', 'by',
-  'can', 'could', 'did', 'do', 'does', 'done', 'each', 'for', 'from', 'had',
-  'has', 'have', 'having', 'he', 'her', 'here', 'his', 'how', 'if', 'in',
-  'into', 'is', 'it', 'its', 'just', 'may', 'might', 'more', 'most', 'must',
-  'no', 'not', 'of', 'on', 'only', 'or', 'other', 'our', 'out', 'over',
-  'should', 'so', 'some', 'such', 'than', 'that', 'the', 'their', 'them',
-  'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'under',
-  'up', 'use', 'used', 'using', 'very', 'was', 'we', 'were', 'what', 'when',
-  'where', 'which', 'while', 'who', 'will', 'with', 'would', 'you', 'your',
-]);
+const FALLBACK_MODEL_ID = 'unverified-fallback';
+const DEFAULT_PROMPT_VERSION = 'v1';
 
 export interface JobHandlerDeps {
   pool: Pool;
@@ -142,27 +128,6 @@ export function formatVectorLiteral(vector: readonly number[]): string {
   return `[${vector.join(',')}]`;
 }
 
-function extractTokens(text: string): Set<string> {
-  const matches = text.toLowerCase().match(TOKEN_RE) ?? [];
-  const result = new Set<string>();
-  for (const token of matches) {
-    if (token.length >= 2 && !STOPWORDS.has(token)) {
-      result.add(token);
-    }
-  }
-  return result;
-}
-
-function countOverlap(a: Set<string>, b: Set<string>): number {
-  let overlap = 0;
-  for (const token of a) {
-    if (b.has(token)) {
-      overlap += 1;
-    }
-  }
-  return overlap;
-}
-
 function countWords(text: string): number {
   const trimmed = text.trim();
   return trimmed.length === 0 ? 0 : trimmed.split(/\s+/).length;
@@ -217,46 +182,6 @@ export function reciprocalRankFuse(
     usedWords += words;
   }
   return selected;
-}
-
-function buildExtractiveDraft(
-  question: string,
-  chunks: readonly RankedChunk[],
-): { rawStatus: 'grounded' | 'abstained'; answerText: string; citedChunkIds: string[] } {
-  const qTokens = extractTokens(question);
-  if (qTokens.size === 0 || chunks.length === 0) {
-    return { rawStatus: 'abstained', answerText: ABSTENTION_MESSAGE, citedChunkIds: [] };
-  }
-
-  let best: { chunkId: string; sentence: string; overlap: number; rrfScore: number } | null = null;
-  for (const chunk of chunks) {
-    const cleaned = chunk.text.replace(CONTROL_CHARS_RE, '').trim();
-    for (const sentence of cleaned.split(SENTENCE_SPLIT_RE).map((s) => s.trim()).filter(Boolean)) {
-      const overlap = countOverlap(qTokens, extractTokens(sentence));
-      if (overlap === 0) {
-        continue;
-      }
-      if (
-        best === null ||
-        overlap > best.overlap ||
-        (overlap === best.overlap && chunk.rrfScore > best.rrfScore)
-      ) {
-        best = { chunkId: chunk.chunk_id, sentence, overlap, rrfScore: chunk.rrfScore };
-      }
-    }
-  }
-
-  const minMatched = qTokens.size >= 3 ? 2 : 1;
-  if (best === null || best.overlap < minMatched || best.overlap / qTokens.size < 0.5) {
-    return { rawStatus: 'abstained', answerText: ABSTENTION_MESSAGE, citedChunkIds: [] };
-  }
-
-  const safeSentence = best.sentence.replace(ANGLE_BRACKETS_RE, '').slice(0, 800).trim();
-  return {
-    rawStatus: 'grounded',
-    answerText: `${safeSentence} [1]`,
-    citedChunkIds: [best.chunkId],
-  };
 }
 
 function formatPageRange(pageStart: number | null, pageEnd: number | null): string | null {
@@ -651,7 +576,6 @@ export async function handleAiAnswerJob(
     ranked = reciprocalRankFuse(lexicalRes.rows, vectorRes.rows);
   }
 
-  const draft = buildExtractiveDraft(question, ranked);
   const authorizedChunks: AuthorizedChunkInput[] = ranked.map((chunk) => ({
     chunkId: chunk.chunk_id,
     resourceId: chunk.resource_id,
@@ -662,12 +586,57 @@ export async function handleAiAnswerJob(
     heading: chunk.heading,
   }));
 
-  const verified = await deps.aiWorkerClient.verifyAnswer({
-    rawStatus: draft.rawStatus,
-    answerText: draft.answerText,
-    citedChunkIds: draft.citedChunkIds,
-    authorizedChunks,
-  });
+  const authorizedById = new Map(authorizedChunks.map((chunk) => [chunk.chunkId, chunk]));
+  let verifiedStatus: 'grounded' | 'abstained' = 'abstained';
+  let verifiedAnswer = ABSTENTION_MESSAGE;
+  let verifiedCitations: Array<{
+    ordinal: number;
+    chunkId: string;
+    versionId: string;
+    pageStart: number;
+    pageEnd: number;
+    excerptHash: string;
+  }> = [];
+  let recordedModelId = FALLBACK_MODEL_ID;
+  let recordedPromptVersion = DEFAULT_PROMPT_VERSION;
+
+  if (authorizedChunks.length > 0) {
+    const generated = await deps.aiWorkerClient.generateAnswer({
+      question,
+      authorizedChunks,
+    });
+    if (typeof generated.modelId === 'string' && generated.modelId.trim().length > 0) {
+      recordedModelId = generated.modelId.trim();
+    }
+    if (typeof generated.promptVersion === 'string' && generated.promptVersion.trim().length > 0) {
+      recordedPromptVersion = generated.promptVersion.trim();
+    }
+
+    const filteredCitations =
+      generated.status === 'grounded'
+        ? generated.citations.filter((citation) => {
+            const authorized = authorizedById.get(citation.chunkId);
+            return authorized !== undefined && authorized.versionId === citation.versionId;
+          })
+        : [];
+
+    if (
+      generated.status === 'grounded' &&
+      filteredCitations.length > 0 &&
+      filteredCitations.length === generated.citations.length
+    ) {
+      verifiedStatus = 'grounded';
+      verifiedAnswer = generated.answer;
+      verifiedCitations = filteredCitations.map((citation, index) => ({
+        ordinal: index + 1,
+        chunkId: citation.chunkId,
+        versionId: citation.versionId,
+        pageStart: citation.pageStart,
+        pageEnd: citation.pageEnd,
+        excerptHash: citation.excerptHash,
+      }));
+    }
+  }
 
   if (isLeaseLost()) {
     throw new RetryableJobError('LEASE_LOST', 'Job lease lost before answer commit');
@@ -690,12 +659,19 @@ export async function handleAiAnswerJob(
         `INSERT INTO ai_messages (
            thread_id, role, content, answer_status, model_id, prompt_version, job_id
          )
-         VALUES ($1, 'assistant', $2, $3, 'extractive-local-v1', 'v1', $4)
+         VALUES ($1, 'assistant', $2, $3, $4, $5, $6)
          RETURNING id`,
-        [threadId, verified.answer, verified.status, claimed.id],
+        [
+          threadId,
+          verifiedAnswer,
+          verifiedStatus,
+          recordedModelId,
+          recordedPromptVersion,
+          claimed.id,
+        ],
       );
       const messageId = insertMsg.rows[0]!.id;
-      for (const citation of verified.citations) {
+      for (const citation of verifiedCitations) {
         await client.query(
           `INSERT INTO ai_citations (
              message_id, chunk_id, version_id, page_range, excerpt_hash, ordinal
@@ -721,7 +697,7 @@ export async function handleAiAnswerJob(
            updated_at = now()
        WHERE job_id = $1
          AND status = 'reserved'`,
-      [claimed.id, countWords(verified.answer)],
+      [claimed.id, countWords(verifiedAnswer)],
     );
   });
 }
