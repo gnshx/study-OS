@@ -7,7 +7,7 @@ import logging
 import re
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -29,6 +29,7 @@ from studyos_ai_worker.providers import (
     generate_grounded_answer,
 )
 from studyos_ai_worker.security import require_service_token
+from studyos_ai_worker.studio import StudioKind, StudioStatus, generate_studio_artifact
 from studyos_ai_worker.verifier import AuthorizedChunk, verify_grounded_answer
 
 logger = logging.getLogger("studyos_ai_worker")
@@ -284,6 +285,24 @@ class GenerateAnswerResponse(BaseModel):
     citations: list[CitationResponse]
     reason: str
     support_ratio: float = Field(alias="supportRatio")
+
+
+class GenerateStudioRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: StudioKind
+    title: str = Field(min_length=1, max_length=200)
+    authorized_chunks: list[AuthorizedChunkInput] = Field(alias="authorizedChunks", max_length=64)
+
+
+class GenerateStudioResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider: Literal["local", "openai_compat"]
+    model_id: str = Field(alias="modelId")
+    kind: StudioKind
+    status: StudioStatus
+    content: dict[str, Any]
 
 
 def create_app(settings: WorkerSettings | None = None) -> FastAPI:
@@ -560,6 +579,56 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
         )
 
     @app.post(
+        "/internal/v1/generate-studio",
+        response_model=GenerateStudioResponse,
+        response_model_by_alias=True,
+        dependencies=[Depends(require_service_token)],
+    )
+    def generate_studio(payload: GenerateStudioRequest) -> GenerateStudioResponse | JSONResponse:
+        cfg: WorkerSettings = app.state.settings
+        seen_ids: set[str] = set()
+        authorized_chunks: list[AuthorizedChunk] = []
+        for item in payload.authorized_chunks:
+            if item.chunk_id in seen_ids:
+                return _error_response(
+                    422,
+                    "DUPLICATE_CHUNK_ID",
+                    "authorizedChunks must contain unique chunkId values.",
+                )
+            seen_ids.add(item.chunk_id)
+            authorized_chunks.append(
+                AuthorizedChunk(
+                    chunk_id=item.chunk_id,
+                    resource_id=item.resource_id,
+                    version_id=item.version_id,
+                    page_start=item.page_start,
+                    page_end=item.page_end,
+                    text=item.text,
+                    heading=item.heading,
+                )
+            )
+
+        generated = generate_studio_artifact(
+            payload.kind,
+            payload.title,
+            authorized_chunks,
+            cfg,
+        )
+        logger.info(
+            "studio_generated provider=%s kind=%s status=%s",
+            generated.provider,
+            generated.kind,
+            generated.status,
+        )
+        return GenerateStudioResponse(
+            provider=generated.provider,
+            modelId=generated.model_id,
+            kind=generated.kind,
+            status=generated.status,
+            content=generated.content,
+        )
+
+    @app.post(
         "/internal/v1/generate-answer",
         response_model=GenerateAnswerResponse,
         response_model_by_alias=True,
@@ -623,6 +692,56 @@ def create_app(settings: WorkerSettings | None = None) -> FastAPI:
             ],
             reason=result.reason,
             supportRatio=result.support_ratio,
+        )
+
+    @app.post(
+        "/internal/v1/generate-studio",
+        response_model=GenerateStudioResponse,
+        response_model_by_alias=True,
+        dependencies=[Depends(require_service_token)],
+    )
+    def generate_studio(payload: GenerateStudioRequest) -> GenerateStudioResponse | JSONResponse:
+        cfg: WorkerSettings = app.state.settings
+        seen_ids: set[str] = set()
+        authorized_chunks: list[AuthorizedChunk] = []
+        for item in payload.authorized_chunks:
+            if item.chunk_id in seen_ids:
+                return _error_response(
+                    422,
+                    "DUPLICATE_CHUNK_ID",
+                    "authorizedChunks must contain unique chunkId values.",
+                )
+            seen_ids.add(item.chunk_id)
+            authorized_chunks.append(
+                AuthorizedChunk(
+                    chunk_id=item.chunk_id,
+                    resource_id=item.resource_id,
+                    version_id=item.version_id,
+                    page_start=item.page_start,
+                    page_end=item.page_end,
+                    text=item.text,
+                    heading=item.heading,
+                )
+            )
+
+        generated = generate_studio_artifact(
+            payload.kind,
+            payload.title,
+            authorized_chunks,
+            cfg,
+        )
+        logger.info(
+            "studio_generated provider=%s kind=%s status=%s",
+            generated.provider,
+            generated.kind,
+            generated.status,
+        )
+        return GenerateStudioResponse(
+            provider=generated.provider,
+            modelId=generated.model_id,
+            kind=generated.kind,
+            status=generated.status,
+            content=generated.content,
         )
 
     return app
